@@ -1,7 +1,8 @@
 // Firmware Hairclip pour LilyGO T-Display-S3.
 //
-// Cœur 1 (loop) : affichage. Cœur 0 (netTask) : Wi-Fi, synchronisation avec le
-// serveur, téléchargement des médias. Les deux se parlent par des fichiers
+// Cœur 1 (loop) : affichage. Cœur 0 : netTask (Wi-Fi de la maison, synchronisation
+// avec le serveur) et localTask (mode direct : la barrette crée son propre Wi-Fi
+// et sert elle-même la webapp). Les deux se parlent par des fichiers
 // LittleFS (/scene.json, /a/<hash>.bin) et quelques drapeaux.
 
 #include <Arduino.h>
@@ -9,7 +10,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
-#include <DNSServer.h>
+#include <ESPmDNS.h>
 #include <Preferences.h>
 #include <LittleFS.h>
 #include <ArduinoJson.h>
@@ -17,12 +18,14 @@
 #include "qrcode.h"  // générateur QR fourni par ESP-IDF
 #include "driver/rtc_io.h"
 #include "driver/gpio.h"
+#include "mbedtls/sha256.h"
+#include "web_files.h"  // webapp embarquée (générée par tools/embed_web.py)
 
 #ifndef HC_SERVER
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.2.1";
+static const char *FW_VERSION = "0.3.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -49,8 +52,10 @@ String token;      // 32 caractères hexadécimaux, créés au premier démarrag
 
 volatile bool reloadScene = true;      // net -> affichage : une nouvelle scène est prête
 volatile bool syncRequested = false;   // bouton -> net : se reconnecter maintenant
-volatile bool portalRequested = false; // bouton -> net : ouvrir la configuration Wi-Fi
-volatile bool portalActive = false;
+volatile bool apRequested = false;     // bouton -> local : allumer le Wi-Fi de la barrette
+volatile bool apActive = false;
+volatile bool apStopRequested = false;
+volatile int directPage = -1;          // écran du mode direct : -1 caché, 0 QR Wi-Fi, 1 QR adresse
 volatile int downloadPct = -1;         // -1 : pas de téléchargement en cours
 volatile bool wifiOnline = false;
 volatile uint32_t lastServerOk = 0;
@@ -126,9 +131,12 @@ static String randomHex(size_t bytes) {
   return s;
 }
 
-static String pairUrl() { return String(HC_SERVER) + "/#pair=" + deviceId + "-" + token; }
-
 static String apName() { return "Hairclip-" + deviceId.substring(8); }
+
+// Mot de passe du Wi-Fi de la barrette, propre à chaque carte.
+static String apPassword() { return token.substring(0, 12); }
+
+static const char *DIRECT_URL = "http://192.168.4.1";
 
 // ---------------------------------------------------------------- écrans fixes
 
@@ -173,35 +181,32 @@ static void screenMessage(const char *title, const String &line1, const String &
   tft.drawString(line2, 14, 92);
 }
 
-static void screenPairing() {
+// Mode direct, deux écrans : d'abord rejoindre le Wi-Fi, puis ouvrir l'appli.
+static void screenDirect(int page) {
   tft.fillScreen(TFT_BLACK);
-  drawQr(pairUrl(), 6, 6, 4);  // version 5 : 37 modules + marges = 164 px
+  if (page == 0) {
+    drawQr("WIFI:T:WPA;S:" + apName() + ";P:" + apPassword() + ";;", 6, 6, 4);
+  } else {
+    drawQr(DIRECT_URL, 18, 18, 5);
+  }
   tft.setTextDatum(TL_DATUM);
   tft.setTextColor(TFT_WHITE, TFT_BLACK);
   tft.setFreeFont(&FreeSansBold9pt7b);
-  tft.drawString("Scanne", 182, 30);
-  tft.drawString("pour", 182, 52);
-  tft.drawString("associer", 182, 74);
-  tft.setTextFont(1);
-  tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
-  tft.drawString(deviceId, 182, 110);
-  tft.drawString(wifiOnline ? "Wi-Fi OK" : "Wi-Fi absent", 182, 124);
-  tft.drawString(String("v") + FW_VERSION, 182, 138);
-}
-
-static void screenPortal() {
-  tft.fillScreen(TFT_BLACK);
-  drawQr("WIFI:T:nopass;S:" + apName() + ";;", 6, 6, 4);
-  tft.setTextDatum(TL_DATUM);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setFreeFont(&FreeSansBold9pt7b);
-  tft.drawString("Reglage Wi-Fi", 176, 14);
+  tft.drawString(page == 0 ? "1. Wi-Fi" : "2. Appli", 178, 14);
   tft.setTextFont(2);
   tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  tft.drawString("1. Rejoins le reseau", 176, 44);
-  tft.drawString(apName(), 186, 62);
-  tft.drawString("2. Ouvre 192.168.4.1", 176, 88);
-  tft.drawString("3. Choisis ton Wi-Fi", 176, 110);
+  if (page == 0) {
+    tft.drawString("Scanne pour te", 178, 42);
+    tft.drawString("connecter a", 178, 60);
+    tft.drawString(apName(), 178, 78);
+    tft.drawString("Mdp " + apPassword(), 178, 100);
+  } else {
+    tft.drawString("Scanne ou ouvre", 178, 42);
+    tft.drawString("192.168.4.1", 178, 60);
+    tft.drawString("ou hairclip.local", 178, 78);
+  }
+  tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  tft.drawString(page == 0 ? "BOOT : suite" : "BOOT : fermer", 178, 140);
 }
 
 // ---------------------------------------------------------------- scène et médias
@@ -312,7 +317,7 @@ static bool connectWifi() {
   prefs.end();
   if (count == 0) return false;
 
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(apActive ? WIFI_AP_STA : WIFI_STA);
   WiFi.setSleep(true);
   int found = WiFi.scanNetworks();
   // On prend le réseau connu qui capte le mieux (box ou partage de connexion).
@@ -447,31 +452,21 @@ static uint32_t applyPayload(WiFiClientSecure &client, const String &body, uint3
   return v;
 }
 
-static void runPortal();
-
 static void netTask(void *) {
   WiFiClientSecure client;
   // Le certificat n'est pas vérifié : le jeton ne protège que l'affichage de la barrette.
   client.setInsecure();
   prefs.begin("hc", true);
   uint32_t version = prefs.getUInt("v", 0);
-  bool hasNetworks = prefs.getInt("ns", 0) > 0;
   prefs.end();
   bool helloDone = false;
 
-  if (!hasNetworks) portalRequested = true;
-
   for (;;) {
-    if (portalRequested) {
-      portalRequested = false;
-      runPortal();  // redémarre la carte à la fin
-    }
-
     if (WiFi.status() != WL_CONNECTED) {
       wifiOnline = false;
       if (!connectWifi()) {
         // Pas de réseau connu à portée : on réessaie dans 30 s (ou sur appui).
-        for (int i = 0; i < 300 && !syncRequested && !portalRequested; i++) delay(100);
+        for (int i = 0; i < 300 && !syncRequested; i++) delay(100);
         syncRequested = false;
         continue;
       }
@@ -504,10 +499,10 @@ static void netTask(void *) {
       // Mode économie : on coupe le Wi-Fi une fois à jour, jusqu'au prochain appui.
       if (!settings.stayOnline && !reloadScene) {
         WiFi.disconnect(true);
-        WiFi.mode(WIFI_OFF);
+        if (!apActive) WiFi.mode(WIFI_OFF);
         wifiOnline = false;
         helloDone = false;
-        while (!syncRequested && !portalRequested) delay(100);
+        while (!syncRequested) delay(100);
         syncRequested = false;
       }
     } else if (code == 401) {
@@ -521,121 +516,376 @@ static void netTask(void *) {
   }
 }
 
-// ---------------------------------------------------------------- portail Wi-Fi
+// ---------------------------------------------------------------- mode direct
+//
+// La barrette crée le Wi-Fi « Hairclip-XXXX » (WPA2) et sert la webapp sur
+// http://192.168.4.1. Même API que le serveur, sous /api/local/, sans clé :
+// être sur ce Wi-Fi protégé par mot de passe suffit.
 
-static const char PORTAL_HEAD[] PROGMEM =
+static WebServer web(80);
+static uint32_t lastStationSeen = 0;
+static const uint32_t AP_IDLE_MS = 3 * 60 * 1000;  // coupé après 3 min sans téléphone connecté
+
+static String recentUploads[MAX_SLIDES];
+static uint32_t recentUploadsAt[MAX_SLIDES];
+
+// Nombre d'images d'un média (lu dans son en-tête), 0 s'il est absent ou invalide.
+static int assetFrames(const String &hash) {
+  File a = LittleFS.open(assetPath(hash), "r");
+  if (!a) return 0;
+  uint8_t head[12];
+  int n = 0;
+  if (a.read(head, 12) == 12 && memcmp(head, "HCF1", 4) == 0) n = head[8] | (head[9] << 8);
+  a.close();
+  return n;
+}
+
+// Médias de la scène enregistrée.
+static int sceneHashes(String *out) {
+  int count = 0;
+  File f = LittleFS.open("/scene.json", "r");
+  if (!f) return 0;
+  JsonDocument doc;
+  if (!deserializeJson(doc, f)) {
+    for (JsonObject sl : doc["slides"].as<JsonArray>()) {
+      if (!sl["media"].isNull() && count < MAX_SLIDES) out[count++] = String(sl["media"]["hash"] | "");
+    }
+  }
+  f.close();
+  return count;
+}
+
+static void noteRecentUpload(const String &hash) {
+  int slot = 0;
+  for (int i = 1; i < MAX_SLIDES; i++) {
+    if (recentUploadsAt[i] < recentUploadsAt[slot]) slot = i;
+  }
+  recentUploads[slot] = hash;
+  recentUploadsAt[slot] = millis();
+}
+
+// Libère la place des médias inutiles, sauf ceux de la scène actuelle et ceux envoyés
+// il y a peu (une scène avec plusieurs médias arrive en plusieurs envois).
+static void cleanupBeforeUpload() {
+  String keep[MAX_SLIDES * 2];
+  int n = sceneHashes(keep);
+  for (int i = 0; i < MAX_SLIDES; i++) {
+    if (recentUploads[i].length() && millis() - recentUploadsAt[i] < 15 * 60 * 1000) keep[n++] = recentUploads[i];
+  }
+  removeUnusedAssets(keep, n);
+}
+
+static void sendJson(int code, JsonDocument &doc) {
+  String out;
+  serializeJson(doc, out);
+  web.sendHeader("Cache-Control", "no-store");
+  web.send(code, "application/json; charset=utf-8", out);
+}
+
+static void sendError(int code, const char *message) {
+  JsonDocument d;
+  d["error"] = message;
+  sendJson(code, d);
+}
+
+static void sendLocalStatus() {
+  JsonDocument d;
+  d["local"] = true;
+  d["id"] = deviceId;
+  d["fw"] = FW_VERSION;
+  d["online"] = true;
+  d["lastSeen"] = nullptr;
+  d["battery"] = batteryMillivolts();
+  d["charging"] = onUsbPower();
+  d["pair"] = deviceId + "-" + token;
+  d["server"] = HC_SERVER;
+  prefs.begin("hc", true);
+  d["version"] = prefs.getUInt("v", 0);
+  prefs.end();
+  File f = LittleFS.open("/scene.json", "r");
+  JsonDocument scene;
+  if (!f || deserializeJson(scene, f)) {
+    scene["slides"][0]["bg"] = "#000000";
+    scene["slides"][0]["text"]["content"] = "ask me about my hair clip";
+    scene["slides"][0]["media"] = nullptr;
+  }
+  if (f) f.close();
+  d["scene"] = scene;
+  sendJson(200, d);
+}
+
+// Envoi d'un média (multipart) : écrit en flash pendant la réception, empreinte SHA-256 au fil de l'eau.
+static File upFile;
+static mbedtls_sha256_context upSha;
+static size_t upSize = 0;
+static bool upOk = false;
+static bool upStarted = false;
+
+static void handleUploadChunk() {
+  HTTPUpload &u = web.upload();
+  if (u.status == UPLOAD_FILE_START) {
+    cleanupBeforeUpload();
+    LittleFS.remove("/a/up.tmp");
+    upFile = LittleFS.open("/a/up.tmp", "w");
+    upOk = (bool)upFile;
+    upStarted = true;
+    upSize = 0;
+    mbedtls_sha256_init(&upSha);
+    mbedtls_sha256_starts_ret(&upSha, 0);
+    downloadPct = 0;
+  } else if (u.status == UPLOAD_FILE_WRITE) {
+    if (!upOk) return;
+    if (upFile.write(u.buf, u.currentSize) != u.currentSize) upOk = false;
+    mbedtls_sha256_update_ret(&upSha, u.buf, u.currentSize);
+    upSize += u.currentSize;
+    size_t max = 12 + MAX_FRAMES * 2 + MAX_FRAMES * FRAME_BYTES;
+    if (upSize > max) upOk = false;
+    downloadPct = (int)min((size_t)99, upSize * 100 / max);
+  } else if (u.status == UPLOAD_FILE_END || u.status == UPLOAD_FILE_ABORTED) {
+    upFile.close();
+    if (u.status == UPLOAD_FILE_ABORTED) upOk = false;
+    downloadPct = -1;
+  }
+}
+
+static void handleUploadDone() {
+  if (!upStarted) return sendError(400, "Aucun fichier reçu.");
+  upStarted = false;
+  uint8_t digest[32];
+  mbedtls_sha256_finish_ret(&upSha, digest);
+  mbedtls_sha256_free(&upSha);
+  if (!upOk) {
+    LittleFS.remove("/a/up.tmp");
+    return sendError(400, "Envoi interrompu ou mémoire pleine.");
+  }
+  // Vérifie l'en-tête et la taille avant de garder le fichier.
+  File a = LittleFS.open("/a/up.tmp", "r");
+  uint8_t head[12];
+  int n = 0, w = 0, h = 0;
+  if (a && a.read(head, 12) == 12 && memcmp(head, "HCF1", 4) == 0) {
+    w = head[4] | (head[5] << 8);
+    h = head[6] | (head[7] << 8);
+    n = head[8] | (head[9] << 8);
+  }
+  if (a) a.close();
+  size_t expected = 12 + (size_t)n * 2 + (size_t)n * FRAME_BYTES;
+  if (w != SCREEN_W || h != SCREEN_H || n < 1 || n > MAX_FRAMES || upSize != expected) {
+    LittleFS.remove("/a/up.tmp");
+    return sendError(400, "Format de média invalide.");
+  }
+  char hex[65];
+  for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+  String hash = hex;
+  if (LittleFS.exists(assetPath(hash))) LittleFS.remove("/a/up.tmp");
+  else LittleFS.rename("/a/up.tmp", assetPath(hash));
+  noteRecentUpload(hash);
+
+  JsonDocument d;
+  d["hash"] = hash;
+  d["frames"] = n;
+  d["bytes"] = upSize;
+  sendJson(200, d);
+}
+
+// Nouvelle scène : mêmes règles que le serveur (1 à 8 apparences, 48 images en tout).
+static void handleScene() {
+  JsonDocument doc;
+  if (deserializeJson(doc, web.arg("plain"))) return sendError(400, "JSON invalide.");
+  JsonArray list = doc["slides"].as<JsonArray>();
+  if (list.isNull() || list.size() < 1 || list.size() > MAX_SLIDES) return sendError(400, "Entre 1 et 8 apparences.");
+  String hashes[MAX_SLIDES];
+  int count = 0, total = 0;
+  for (JsonObject sl : list) {
+    if (sl["media"].isNull()) continue;
+    String h = String(sl["media"]["hash"] | "");
+    int frames = assetFrames(h);
+    if (!frames) return sendError(400, "Média inconnu : renvoie-le avant la scène.");
+    bool dup = false;
+    for (int i = 0; i < count; i++) dup = dup || hashes[i] == h;
+    if (!dup) {
+      hashes[count++] = h;
+      total += frames;
+    }
+  }
+  if (total > MAX_FRAMES) return sendError(400, "Trop d'images au total pour la mémoire de la barrette.");
+
+  File f = LittleFS.open("/scene.json", "w");
+  serializeJson(doc, f);
+  f.close();
+  removeUnusedAssets(hashes, count);
+  reloadScene = true;
+  sendLocalStatus();
+}
+
+static void handleAssetGet(const String &hash) {
+  File a = LittleFS.open(assetPath(hash), "r");
+  if (hash.length() != 64 || !a) return sendError(404, "Média introuvable.");
+  web.sendHeader("Cache-Control", "no-store");
+  web.streamFile(a, "application/octet-stream");
+  a.close();
+}
+
+static const char WIFI_HEAD[] PROGMEM =
     "<!doctype html><html lang=fr><meta charset=utf-8>"
-    "<meta name=viewport content='width=device-width,initial-scale=1'><title>Hairclip Wi-Fi</title>"
+    "<meta name=viewport content='width=device-width,initial-scale=1'><title>Hairclip · Wi-Fi</title>"
     "<style>body{font:16px -apple-system,Helvetica,Arial,sans-serif;margin:0 auto;max-width:420px;padding:16px;"
     "background:#ededea;color:#111}h1{font-size:18px}label{display:block;margin:12px 0 4px}"
     "input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:10px;border:1px solid #bbb;"
     "border-radius:8px}button{background:#111;color:#fff;border:0;margin-top:16px}"
     "li{margin:6px 0}a{color:#d71921}</style>";
 
-static void runPortal() {
-  portalActive = true;
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_AP_STA);
+static void handleWifiPage() {
   int found = WiFi.scanNetworks();
-  WiFi.softAP(apName().c_str());
-  delay(200);
+  String html = FPSTR(WIFI_HEAD);
+  html += "<p><a href=/>&larr; Retour</a></p><h1>Wi-Fi pour la mise à jour à distance</h1>"
+          "<p>Facultatif. Avec un Wi-Fi enregistré (box ou partage de connexion), la barrette récupère "
+          "aussi ce que tu envoies depuis hairclip.sxncorp.fr, même loin d'elle.</p>"
+          "<form method=post action=/wifi/save><label for=s>Réseau</label><select id=s name=s>";
+  for (int i = 0; i < found; i++) {
+    String ssid = WiFi.SSID(i);
+    if (ssid == apName()) continue;
+    ssid.replace("&", "&amp;");
+    ssid.replace("<", "&lt;");
+    ssid.replace("\"", "&quot;");
+    html += "<option value=\"" + ssid + "\">" + ssid + "</option>";
+  }
+  WiFi.scanDelete();
+  html += "</select><label for=m>Ou nom du réseau</label><input id=m name=m placeholder='si absent de la liste'>"
+          "<label for=p>Mot de passe</label><input id=p name=p type=password>"
+          "<button>Enregistrer</button></form><h1>Réseaux enregistrés</h1><ul>";
+  prefs.begin("hc", true);
+  int count = prefs.getInt("ns", 0);
+  for (int i = 0; i < count; i++) {
+    String ssid = prefs.getString(("s" + String(i)).c_str(), "");
+    ssid.replace("&", "&amp;");
+    ssid.replace("<", "&lt;");
+    html += "<li>" + ssid + " — <a href=/wifi/forget?i=" + String(i) + ">oublier</a></li>";
+  }
+  prefs.end();
+  if (count == 0) html += "<li>Aucun.</li>";
+  html += "</ul>";
+  web.send(200, "text/html; charset=utf-8", html);
+}
 
-  DNSServer dns;
-  dns.start(53, "*", WiFi.softAPIP());
-  WebServer web(80);
-
-  web.on("/", HTTP_GET, [&]() {
-    String html = FPSTR(PORTAL_HEAD);
-    html += "<h1>Wi-Fi de la barrette</h1><p>Ajoute le Wi-Fi de la maison et le partage de connexion de ton "
-            "téléphone : la barrette prendra celui qui est à portée.</p><form method=post action=/save>"
-            "<label for=s>Réseau</label><select id=s name=s>";
-    for (int i = 0; i < found; i++) {
-      String ssid = WiFi.SSID(i);
-      ssid.replace("<", "&lt;");
-      ssid.replace("\"", "&quot;");
-      html += "<option value=\"" + ssid + "\">" + ssid + "</option>";
-    }
-    html += "</select><label for=m>Ou nom du réseau</label><input id=m name=m placeholder='si absent de la liste'>"
-            "<label for=p>Mot de passe</label><input id=p name=p type=password>"
-            "<button>Enregistrer</button></form><h1>Réseaux enregistrés</h1><ul>";
-    prefs.begin("hc", true);
-    int count = prefs.getInt("ns", 0);
-    for (int i = 0; i < count; i++) {
-      String s = prefs.getString(("s" + String(i)).c_str(), "");
-      s.replace("<", "&lt;");
-      html += "<li>" + s + " — <a href=/forget?i=" + String(i) + ">oublier</a></li>";
-    }
-    prefs.end();
-    if (count == 0) html += "<li>Aucun pour l'instant.</li>";
-    html += "</ul><form method=post action=/done><button>Terminer</button></form>";
-    web.send(200, "text/html; charset=utf-8", html);
-  });
-
-  web.on("/save", HTTP_POST, [&]() {
-    String ssid = web.arg("m").length() ? web.arg("m") : web.arg("s");
-    String pass = web.arg("p");
-    if (ssid.length()) {
-      prefs.begin("hc", false);
-      int count = prefs.getInt("ns", 0);
-      String ss[MAX_NETWORKS], pp[MAX_NETWORKS];
-      int n = 0;
-      ss[n] = ssid;
-      pp[n++] = pass;
-      // Le nouveau réseau passe en premier ; on garde les autres sans doublon.
-      for (int i = 0; i < count && n < MAX_NETWORKS; i++) {
-        String s = prefs.getString(("s" + String(i)).c_str(), "");
-        if (s == ssid) continue;
-        ss[n] = s;
-        pp[n++] = prefs.getString(("p" + String(i)).c_str(), "");
-      }
-      for (int i = 0; i < n; i++) {
-        prefs.putString(("s" + String(i)).c_str(), ss[i]);
-        prefs.putString(("p" + String(i)).c_str(), pp[i]);
-      }
-      prefs.putInt("ns", n);
-      prefs.end();
-    }
-    web.sendHeader("Location", "/");
-    web.send(303);
-  });
-
-  web.on("/forget", HTTP_GET, [&]() {
-    int idx = web.arg("i").toInt();
+static void handleWifiSave() {
+  String ssid = web.arg("m").length() ? web.arg("m") : web.arg("s");
+  String pass = web.arg("p");
+  if (ssid.length()) {
     prefs.begin("hc", false);
     int count = prefs.getInt("ns", 0);
-    if (idx >= 0 && idx < count) {
-      for (int i = idx; i < count - 1; i++) {
-        prefs.putString(("s" + String(i)).c_str(), prefs.getString(("s" + String(i + 1)).c_str(), ""));
-        prefs.putString(("p" + String(i)).c_str(), prefs.getString(("p" + String(i + 1)).c_str(), ""));
-      }
-      prefs.putInt("ns", count - 1);
+    String ss[MAX_NETWORKS], pp[MAX_NETWORKS];
+    int n = 0;
+    ss[n] = ssid;
+    pp[n++] = pass;
+    // Le nouveau réseau passe en premier ; on garde les autres sans doublon.
+    for (int i = 0; i < count && n < MAX_NETWORKS; i++) {
+      String s = prefs.getString(("s" + String(i)).c_str(), "");
+      if (s == ssid) continue;
+      ss[n] = s;
+      pp[n++] = prefs.getString(("p" + String(i)).c_str(), "");
     }
+    for (int i = 0; i < n; i++) {
+      prefs.putString(("s" + String(i)).c_str(), ss[i]);
+      prefs.putString(("p" + String(i)).c_str(), pp[i]);
+    }
+    prefs.putInt("ns", n);
     prefs.end();
-    web.sendHeader("Location", "/");
-    web.send(303);
-  });
-
-  bool done = false;
-  web.on("/done", HTTP_POST, [&]() {
-    web.send(200, "text/html; charset=utf-8",
-             String(FPSTR(PORTAL_HEAD)) + "<h1>C'est noté.</h1><p>La barrette redémarre et se connecte.</p>");
-    done = true;
-  });
-  // Les téléphones testent une adresse au hasard pour détecter le portail.
-  web.onNotFound([&]() {
-    web.sendHeader("Location", "http://192.168.4.1/");
-    web.send(302);
-  });
-  web.begin();
-
-  uint32_t started = millis();
-  while (!done && millis() - started < 10 * 60 * 1000) {
-    dns.processNextRequest();
-    web.handleClient();
-    delay(5);
+    syncRequested = true;  // netTask essaie tout de suite
   }
-  delay(500);
-  ESP.restart();
+  web.sendHeader("Location", "/wifi");
+  web.send(303);
+}
+
+static void handleWifiForget() {
+  int idx = web.arg("i").toInt();
+  prefs.begin("hc", false);
+  int count = prefs.getInt("ns", 0);
+  if (idx >= 0 && idx < count) {
+    for (int i = idx; i < count - 1; i++) {
+      prefs.putString(("s" + String(i)).c_str(), prefs.getString(("s" + String(i + 1)).c_str(), ""));
+      prefs.putString(("p" + String(i)).c_str(), prefs.getString(("p" + String(i + 1)).c_str(), ""));
+    }
+    prefs.putInt("ns", count - 1);
+  }
+  prefs.end();
+  web.sendHeader("Location", "/wifi");
+  web.send(303);
+}
+
+// Fichiers de la webapp et routes avec paramètre.
+static void handleOther() {
+  String uri = web.uri();
+  // Dès que le téléphone parle à la barrette, on quitte l'écran QR pour voir le résultat.
+  directPage = -1;
+  if (uri.startsWith("/api/local/asset/") && web.method() == HTTP_GET) {
+    return handleAssetGet(uri.substring(strlen("/api/local/asset/")));
+  }
+  for (size_t i = 0; i < WEB_FILE_COUNT; i++) {
+    if (uri == WEB_FILES[i].route || (uri == "/index.html" && i == 0)) {
+      web.sendHeader("Content-Encoding", "gzip");
+      web.sendHeader("Cache-Control", "no-cache");
+      web.send_P(200, WEB_FILES[i].mime, (const char *)WEB_FILES[i].data, WEB_FILES[i].size);
+      return;
+    }
+  }
+  sendError(404, "Introuvable.");
+}
+
+static bool routesReady = false;
+
+static void startDirect() {
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(apName().c_str(), apPassword().c_str());
+  delay(100);
+  MDNS.begin("hairclip");
+  MDNS.addService("http", "tcp", 80);
+
+  if (!routesReady) {
+    routesReady = true;
+    web.on("/api/local/scene", HTTP_PUT, handleScene);
+    web.on("/api/local/asset", HTTP_POST, handleUploadDone, handleUploadChunk);
+    web.on("/wifi", HTTP_GET, handleWifiPage);
+    web.on("/wifi/save", HTTP_POST, handleWifiSave);
+    web.on("/wifi/forget", HTTP_GET, handleWifiForget);
+    web.onNotFound(handleOther);
+  }
+  web.begin();
+  lastStationSeen = millis();
+  apActive = true;
+}
+
+static void stopDirect() {
+  web.stop();
+  MDNS.end();
+  WiFi.softAPdisconnect(true);
+  prefs.begin("hc", true);
+  bool hasNetworks = prefs.getInt("ns", 0) > 0;
+  prefs.end();
+  WiFi.mode(hasNetworks ? WIFI_STA : WIFI_OFF);
+  apActive = false;
+  directPage = -1;
+}
+
+static void localTask(void *) {
+  for (;;) {
+    if (apRequested) {
+      apRequested = false;
+      if (!apActive) startDirect();
+      lastStationSeen = millis();
+    }
+    if (apStopRequested) {
+      apStopRequested = false;
+      if (apActive) stopDirect();
+    }
+    if (apActive) {
+      web.handleClient();
+      if (WiFi.softAPgetStationNum() > 0) lastStationSeen = millis();
+      if (millis() - lastStationSeen > AP_IDLE_MS) stopDirect();
+      delay(2);
+    } else {
+      delay(50);
+    }
+  }
 }
 
 // ---------------------------------------------------------------- boutons
@@ -765,7 +1015,17 @@ void setup() {
     while (true) delay(1000);
   }
 
+  // Premier démarrage (rien d'affiché, aucun Wi-Fi enregistré) : on ouvre le mode direct.
+  prefs.begin("hc", true);
+  bool hasNetworks = prefs.getInt("ns", 0) > 0;
+  prefs.end();
+  if (!hasNetworks && !LittleFS.exists("/scene.json")) {
+    apRequested = true;
+    directPage = 0;
+  }
+
   xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(localTask, "local", 12288, nullptr, 1, nullptr, 0);
 }
 
 // ---------------------------------------------------------------- affichage
@@ -783,19 +1043,27 @@ void loop() {
   static float textX = SCREEN_W;
   static int textW = 0;
   static uint32_t lastTick = millis();
-  static uint32_t pairingUntil = 0;
   static uint32_t indicatorUntil = 0;
-  static bool showingPortal = false;
+  static int shownPage = -1;
   static bool slideChanged = true;
 
   int boot = readButton(btnBoot);
   int key = readButton(btnKey);
+  // BOOT : allume le Wi-Fi de la barrette et montre les QR (Wi-Fi, puis adresse), puis ferme.
   if (boot == 1) {
-    pairingUntil = pairingUntil ? 0 : millis() + 30000;
-    if (pairingUntil) screenPairing();
-    syncRequested = true;  // utile en mode économie : se reconnecte
+    if (directPage < 0) {
+      apRequested = true;
+      directPage = 0;
+      syncRequested = true;  // en mode économie, se reconnecte aussi au serveur
+    } else {
+      directPage = directPage == 0 ? 1 : -1;
+    }
   }
-  if (boot == 2) portalRequested = true;
+  // BOOT maintenu : coupe le Wi-Fi de la barrette tout de suite.
+  if (boot == 2) {
+    apStopRequested = true;
+    directPage = -1;
+  }
   if (key == 2) powerOff();
   if (key == 1 && slideCount > 1) {
     currentSlide = (currentSlide + 1) % slideCount;
@@ -803,18 +1071,16 @@ void loop() {
     indicatorUntil = millis() + 1200;
   }
 
-  if (portalActive) {
-    if (!showingPortal) screenPortal();
-    showingPortal = true;
+  int page = directPage;
+  if (page >= 0) {
+    if (shownPage != page) screenDirect(page);
+    shownPage = page;
     delay(20);
     return;
   }
-  if (pairingUntil) {
-    if (millis() < pairingUntil) {
-      delay(20);
-      return;
-    }
-    pairingUntil = 0;
+  if (shownPage >= 0) {
+    shownPage = -1;
+    tft.setRotation(settings.flip ? 3 : 1);
   }
 
   if (reloadScene) {

@@ -16,9 +16,20 @@ Instance publique : **https://hairclip.sxncorp.fr**
 
 ## Comment ça marche
 
+Deux façons de changer l'affichage, avec la même webapp :
+
 ```
-téléphone ──(webapp)──▶ serveur ◀──(Wi-Fi, long polling)── barrette
+Mode direct   téléphone ──(Wi-Fi « Hairclip-XXXX »)──▶ barrette (sert elle-même la webapp)
+À distance    téléphone ──▶ hairclip.sxncorp.fr ◀──(Wi-Fi, long polling)── barrette
 ```
+
+**Mode direct** (par défaut, aucun réseau à configurer) : la barrette crée son propre Wi-Fi
+protégé par mot de passe et sert la webapp sur `http://192.168.4.1` (ou `hairclip.local`).
+Ça marche sur iPhone comme sur Android, sans internet. Le Wi-Fi de la barrette s'allume avec
+`BOOT` et se coupe seul 3 minutes après le départ du dernier téléphone.
+
+**À distance** (facultatif) : si on enregistre un Wi-Fi dans la barrette (box ou partage de
+connexion), elle se connecte aussi au serveur et reçoit ce qu'on envoie depuis le site, de loin.
 
 1. Dans la webapp, tu prépares une ou plusieurs apparences : un fond (photo, GIF, vidéo ou
    couleur) et un texte pour chacune.
@@ -86,22 +97,22 @@ relance le flash.
 
 Pour utiliser ton propre serveur, change `HC_SERVER` dans `firmware/platformio.ini`.
 
-### Premier démarrage
+### Utilisation
 
-1. Sans réseau enregistré, la barrette ouvre un réseau Wi-Fi `Hairclip-XXXX` et affiche un QR
-   code pour le rejoindre.
-2. Sur la page qui s'ouvre (sinon `http://192.168.4.1`), ajoute un ou plusieurs réseaux. Trois
-   sont mémorisés, par exemple la box et le partage de connexion du téléphone : la barrette
-   prend celui qui capte le mieux.
-3. Appuie sur **Terminer** : elle redémarre et se connecte au serveur.
-4. Appuie sur `BOOT` : un QR code d'appairage s'affiche. Scanne-le, la webapp s'ouvre déjà
-   associée à cette barrette.
+1. Appuie sur `BOOT` (au tout premier démarrage, c'est automatique) : la barrette allume son
+   Wi-Fi `Hairclip-XXXX` et affiche un QR code. Scanne-le pour t'y connecter.
+2. Appuie encore sur `BOOT` : le second QR ouvre l'appli (`http://192.168.4.1`).
+3. Change l'affichage et touche **Envoyer** : c'est immédiat.
+
+Pour la mise à jour à distance : dans l'appli en direct, **Wi-Fi pour la mise à jour à distance**
+enregistre jusqu'à trois réseaux (la barrette prend celui qui capte le mieux), et **Utiliser
+aussi à distance** associe hairclip.sxncorp.fr à la barrette.
 
 ### Boutons
 
 | Bouton | Appui court | Appui long (3 s) |
 |---|---|---|
-| `BOOT` (GPIO 0) | Affiche / masque le QR code d'appairage et se reconnecte au serveur | Ouvre le réglage Wi-Fi |
+| `BOOT` (GPIO 0) | Mode direct : allume le Wi-Fi de la barrette, QR du Wi-Fi, puis QR de l'appli, puis ferme | Coupe le Wi-Fi de la barrette |
 | `IO14` (GPIO 14) | Apparence suivante | Éteint la barrette |
 
 Les apparences peuvent aussi défiler seules (réglage « Changer d'apparence » dans la webapp).
@@ -129,9 +140,14 @@ proxy d'au moins 60 s suffit.
 
 ### API
 
-Toutes les routes sont sous `/api/d/<id>/` et demandent `Authorization: Bearer <clé>`.
+La barrette expose la même API en mode direct, sous `/api/local/` et sans clé (le Wi-Fi est
+protégé par mot de passe) : `status`, `asset` (envoi en `multipart/form-data`), `asset/<sha256>`
+et `scene`.
+
+Sur le serveur, toutes les routes sont sous `/api/d/<id>/` et demandent `Authorization: Bearer <clé>`.
 `<id>` (12 caractères hexa) vient de l'adresse MAC de la carte ; la clé (32 caractères hexa) est
-tirée au hasard au premier démarrage et figure dans le QR code d'appairage. La première clé
+tirée au hasard au premier démarrage ; l'appli en direct la transmet au site par le lien
+« Utiliser aussi à distance ». La première clé
 présentée par une barrette devient la sienne.
 
 | Méthode | Route | Appelée par | Rôle |

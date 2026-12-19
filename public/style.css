@@ -241,3 +241,14 @@ select {
   background: #fff;
   color: var(--ink);
 }
+
+.btn-link {
+  display: block;
+  text-align: center;
+  padding: 11px 14px;
+  border: 1px solid var(--ink);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  text-decoration: none;
+}

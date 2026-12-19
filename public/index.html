@@ -22,11 +22,12 @@
   <main>
     <section id="pair" class="pair" hidden>
       <h2>Associer ta barrette</h2>
+      <p>Le plus simple, sans rien associer : utilise la barrette en direct.</p>
       <ol>
-        <li>Allume la barrette et connecte-la au Wi-Fi (au premier démarrage, elle crée un réseau <span class="mono">Hairclip-…</span> pour ça).</li>
-        <li>Appuie une fois sur le bouton <span class="mono">BOOT</span> de la carte : un QR code s'affiche sur l'écran.</li>
-        <li>Scanne-le avec ton téléphone. Cette page s'ouvre déjà associée.</li>
+        <li>Appuie sur le bouton <span class="mono">BOOT</span> de la barrette : elle allume son propre Wi-Fi et affiche un QR code.</li>
+        <li>Scanne-le pour rejoindre le Wi-Fi <span class="mono">Hairclip-…</span>, puis appuie encore sur <span class="mono">BOOT</span> et scanne le second QR (ou ouvre <span class="mono">192.168.4.1</span>).</li>
       </ol>
+      <p>Pour changer l'affichage depuis ce site, même loin de la barrette : dans l'appli en direct, touche « Utiliser aussi à distance ». La barrette doit alors connaître un Wi-Fi (box ou partage de connexion).</p>
       <form id="pairForm" class="pair-form">
         <label for="pairCode">Ou colle le lien du QR code</label>
         <input id="pairCode" autocomplete="off" spellcheck="false" placeholder="https://hairclip.sxncorp.fr/#pair=…">
@@ -111,8 +112,8 @@
         </select>
         <label class="switch"><input type="checkbox" id="flip"><span>Retourner l'écran</span></label>
         <label class="switch"><input type="checkbox" id="stayOnline" checked><span>Rester connectée</span></label>
-        <p class="hint">Si tu la désactives, la barrette coupe le Wi-Fi après avoir reçu l'affichage : la batterie dure plus longtemps, mais tes changements n'arrivent qu'après un appui sur le bouton <span class="mono">BOOT</span> de la carte.</p>
-        <p class="hint">Sur la barrette : <span class="mono">IO14</span> passe à l'apparence suivante. Maintenu 3 s, il éteint la barrette ; un appui la rallume.</p>
+        <p class="hint">Si tu la désactives, la barrette coupe le Wi-Fi après avoir reçu l'affichage : la batterie dure plus longtemps, mais les changements envoyés à distance n'arrivent qu'après un appui sur le bouton <span class="mono">BOOT</span>.</p>
+        <p class="hint">Sur la barrette : <span class="mono">IO14</span> passe à l'apparence suivante ; maintenu 3 s, il éteint la barrette, un appui la rallume. <span class="mono">BOOT</span> allume son Wi-Fi pour le mode direct.</p>
       </fieldset>
 
       <div class="actions">
@@ -120,6 +121,14 @@
         <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
         <p id="sendMsg" class="send-msg" role="status"></p>
       </div>
+
+      <fieldset id="localBox" hidden>
+        <legend>Mode direct</legend>
+        <p class="hint">Tu es connecté au Wi-Fi de la barrette. Il se coupe tout seul 3 minutes après ta déconnexion.</p>
+        <a class="btn-link" id="remoteLink" href="#">Utiliser aussi à distance</a>
+        <p class="hint">Ouvre ce lien une fois revenu sur ton Wi-Fi ou ta 4G : il associe hairclip.sxncorp.fr à cette barrette.</p>
+        <a class="btn-link" href="/wifi">Wi-Fi pour la mise à jour à distance</a>
+      </fieldset>
 
       <p class="forget"><button type="button" id="forget" class="link">Oublier cette barrette sur ce téléphone</button></p>
     </section>

@@ -4,3 +4,4 @@ data/
 firmware/.pio/
 firmware/.vscode/
 *.log
+firmware/src/web_files.h

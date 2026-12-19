@@ -46,20 +46,25 @@ function parsePairing(text) {
   return m ? { id: m[1], token: m[2] } : null;
 }
 
+// Mode direct : la page est servie par la barrette elle-même, sur son propre Wi-Fi.
+const LOCAL = /^(192\.168\.4\.1|hairclip\.local)$/.test(location.hostname);
+
 let device = null;
 const fromHash = parsePairing(location.hash);
 if (fromHash) {
   storage('set', fromHash);
   history.replaceState(null, '', location.pathname);
 }
-device = storage('get');
+device = LOCAL ? { id: 'local' } : storage('get');
 
 // ---------- API ----------
 
+const apiUrl = (action) => (LOCAL ? `/api/local/${action}` : `/api/d/${device.id}/${action}`);
+
 async function api(method, action, body) {
-  const headers = { Authorization: `Bearer ${device.token}` };
+  const headers = LOCAL ? {} : { Authorization: `Bearer ${device.token}` };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(`/api/d/${device.id}/${action}`, {
+  const res = await fetch(apiUrl(action), {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -78,9 +83,7 @@ async function api(method, action, body) {
 function uploadAsset(bytes, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/d/${device.id}/asset`);
-    xhr.setRequestHeader('Authorization', `Bearer ${device.token}`);
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.open('POST', apiUrl('asset'));
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = () => {
       let data = {};
@@ -89,7 +92,16 @@ function uploadAsset(bytes, onProgress) {
       else reject(new Error(data.error || `Erreur ${xhr.status}`));
     };
     xhr.onerror = () => reject(new Error('Connexion perdue pendant l’envoi.'));
-    xhr.send(bytes);
+    if (LOCAL) {
+      // La barrette reçoit les fichiers en multipart, écrits au fil de l'eau.
+      const form = new FormData();
+      form.append('file', new Blob([bytes], { type: 'application/octet-stream' }), 'media.hcf');
+      xhr.send(form);
+    } else {
+      xhr.setRequestHeader('Authorization', `Bearer ${device.token}`);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.send(bytes);
+    }
   });
 }
 
@@ -612,6 +624,10 @@ async function send() {
 }
 
 async function waitForSync(version) {
+  if (LOCAL) {
+    setMsg('C’est affiché sur la barrette.');
+    return;
+  }
   for (let i = 0; i < 40; i++) {
     const st = await api('GET', 'status');
     showStatus(st);
@@ -652,7 +668,7 @@ function showStatus(st) {
   lastStatus = st;
   $('status').hidden = false;
   $('statusDot').classList.toggle('on', st.online);
-  $('statusText').textContent = st.online ? 'en ligne' : `hors ligne · ${ago(st.lastSeen)}`;
+  $('statusText').textContent = st.local ? 'en direct' : st.online ? 'en ligne' : `hors ligne · ${ago(st.lastSeen)}`;
   $('battery').textContent = batteryText(st);
 }
 
@@ -681,14 +697,21 @@ async function loadCurrent() {
     throw err;
   }
   showStatus(st);
+  if (st.local && st.pair) {
+    $('localBox').hidden = false;
+    $('remoteLink').href = `${st.server}/#pair=${st.pair}`;
+  }
   const s = st.scene;
   Object.assign(settings, {
-    brightness: s.brightness,
-    flip: s.flip,
-    stayOnline: s.stayOnline,
+    brightness: s.brightness ?? 80,
+    flip: Boolean(s.flip),
+    stayOnline: s.stayOnline !== false,
     autoSwitch: s.autoSwitch || 0,
   });
-  slides = s.slides.map((sl) => ({ bg: sl.bg, text: { ...sl.text }, media: null }));
+  slides = (s.slides && s.slides.length ? s.slides : [{}]).map((sl) => {
+    const d = newSlide();
+    return { bg: sl.bg || d.bg, text: { ...d.text, ...sl.text }, media: null };
+  });
   current = 0;
   renderTabs();
   fillForm();
@@ -726,6 +749,7 @@ function start() {
     return;
   }
   $('editor').hidden = false;
+  if (LOCAL) $('forget').hidden = true;
   renderTabs();
   fillForm();
   bindForm();
