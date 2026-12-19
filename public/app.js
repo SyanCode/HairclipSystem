@@ -830,6 +830,12 @@ async function loadCurrent() {
     throw err;
   }
   showStatus(st);
+  // À distance, le site ne voit que ce que la barrette lui a envoyé lors de sa dernière connexion.
+  const stale = !st.local && !st.usb && (!st.online || st.syncedVersion !== st.version);
+  $('syncNote').hidden = !stale;
+  $('syncNote').textContent = stale
+    ? 'La barrette n’est pas connectée à internet : le site montre ce qu’il a reçu en dernier, pas forcément ce qu’elle affiche. Pour voir et modifier ce qu’elle contient, branche-la en USB ou passe par son Wi-Fi direct (bouton BOOT).'
+    : '';
   if (st.local) {
     $('wifiBox').hidden = false;
     $('remoteLink').href = `${st.server}/#pair=${st.pair}`;
