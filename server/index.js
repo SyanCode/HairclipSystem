@@ -371,6 +371,12 @@ async function handleApi(req, res, url) {
     return send(res, 200, publicStatus(dev));
   }
 
+  // La barrette demande quels médias le serveur a déjà, avant de lui renvoyer les siens.
+  if (action === 'has' && req.method === 'GET') {
+    const asked = (url.searchParams.get('hashes') || '').split(',').filter((h) => HASH_RE.test(h));
+    return send(res, 200, { have: asked.filter((h) => dev.assets[h]) });
+  }
+
   if (action === 'status' && req.method === 'GET') {
     return send(res, 200, publicStatus(dev));
   }

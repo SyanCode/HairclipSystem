@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.4.0";
+static const char *FW_VERSION = "0.5.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -466,6 +466,82 @@ static uint32_t applyPayload(WiFiClientSecure &client, const String &body, uint3
   return v;
 }
 
+// Renvoie au serveur la scène faite en mode direct (médias manquants, puis scène).
+// Renvoie la nouvelle version du serveur, 0 en cas d'échec.
+static uint32_t pushLocalScene(WiFiClientSecure &client) {
+  File f = LittleFS.open("/scene.json", "r");
+  if (!f) return 0;
+  String body = f.readString();
+  f.close();
+  JsonDocument doc;
+  if (deserializeJson(doc, body)) return 0;
+
+  String hashes[MAX_SLIDES];
+  int count = 0;
+  String query;
+  for (JsonObject sl : doc["slides"].as<JsonArray>()) {
+    if (sl["media"].isNull() || count >= MAX_SLIDES) continue;
+    String h = String(sl["media"]["hash"] | "");
+    bool dup = false;
+    for (int i = 0; i < count; i++) dup = dup || hashes[i] == h;
+    if (dup || h.length() != 64) continue;
+    hashes[count++] = h;
+    query += (query.length() ? "," : "") + h;
+  }
+
+  HTTPClient http;
+  String have;
+  if (count) {
+    http.setTimeout(15000);
+    http.begin(client, apiUrl("has") + "?hashes=" + query);
+    http.addHeader("Authorization", "Bearer " + token);
+    if (http.GET() != 200) {
+      http.end();
+      return 0;
+    }
+    have = http.getString();
+    http.end();
+  }
+  for (int i = 0; i < count; i++) {
+    if (have.indexOf(hashes[i]) >= 0) continue;
+    File a = LittleFS.open(assetPath(hashes[i]), "r");
+    if (!a) return 0;
+    http.setTimeout(60000);
+    http.begin(client, apiUrl("asset"));
+    http.addHeader("Authorization", "Bearer " + token);
+    http.addHeader("Content-Type", "application/octet-stream");
+    int code = http.sendRequest("POST", &a, a.size());
+    http.end();
+    a.close();
+    if (code != 200) return 0;
+  }
+
+  http.setTimeout(15000);
+  http.begin(client, apiUrl("scene"));
+  http.addHeader("Authorization", "Bearer " + token);
+  http.addHeader("Content-Type", "application/json");
+  int code = http.sendRequest("PUT", body);
+  String reply = code == 200 ? http.getString() : "";
+  http.end();
+  if (code != 200) return 0;
+  JsonDocument st;
+  if (deserializeJson(st, reply)) return 0;
+  uint32_t v = st["version"] | 0;
+  if (!v) return 0;
+  prefs.begin("hc", false);
+  prefs.putUInt("v", v);
+  prefs.putBool("lp", false);
+  prefs.end();
+  return v;
+}
+
+static bool localPending() {
+  prefs.begin("hc", true);
+  bool lp = prefs.getBool("lp", false);
+  prefs.end();
+  return lp;
+}
+
 static void netTask(void *) {
   WiFiClientSecure client;
   // Le certificat n'est pas vérifié : le jeton ne protège que l'affichage de la barrette.
@@ -517,6 +593,14 @@ static void netTask(void *) {
 
     if (code == 200) {
       lastServerOk = millis();
+      // La barrette fait référence : un changement fait en direct passe avant
+      // l'état du serveur, qu'on remplace par le sien.
+      if (localPending()) {
+        uint32_t v = pushLocalScene(client);
+        if (v) version = v;
+        else delay(5000);
+        continue;
+      }
       version = applyPayload(client, body, version);
       // Mode économie : on coupe le Wi-Fi une fois à jour, jusqu'au prochain appui.
       if (!settings.stayOnline && !reloadScene) {
@@ -545,6 +629,8 @@ static void netTask(void *) {
 // être sur ce Wi-Fi protégé par mot de passe suffit.
 
 static WebServer web(80);
+// Les tâches réseau et mode direct ont chacune leur accès NVS (thread-safe côté NVS).
+static Preferences lprefs;
 static uint32_t lastStationSeen = 0;
 static const uint32_t AP_IDLE_MS = 3 * 60 * 1000;  // coupé après 3 min sans téléphone connecté
 
@@ -624,9 +710,9 @@ static void sendLocalStatus() {
   d["pair"] = deviceId + "-" + token;
   d["server"] = HC_SERVER;
   addWifiState(d);
-  prefs.begin("hc", true);
-  d["version"] = prefs.getUInt("v", 0);
-  prefs.end();
+  lprefs.begin("hc", true);
+  d["version"] = lprefs.getUInt("v", 0);
+  lprefs.end();
   File f = LittleFS.open("/scene.json", "r");
   JsonDocument scene;
   if (!f || deserializeJson(scene, f)) {
@@ -737,6 +823,10 @@ static void handleScene() {
   File f = LittleFS.open("/scene.json", "w");
   serializeJson(doc, f);
   f.close();
+  // À renvoyer au site dès que la barrette aura internet, pour qu'il montre la même chose.
+  lprefs.begin("hc", false);
+  lprefs.putBool("lp", true);
+  lprefs.end();
   removeUnusedAssets(hashes, count);
   reloadScene = true;
   sendLocalStatus();
@@ -751,42 +841,42 @@ static void handleAssetGet(const String &hash) {
 }
 
 static void saveNetwork(const String &ssid, const String &pass) {
-  prefs.begin("hc", false);
-  int count = prefs.getInt("ns", 0);
+  lprefs.begin("hc", false);
+  int count = lprefs.getInt("ns", 0);
   String ss[MAX_NETWORKS], pp[MAX_NETWORKS];
   int n = 0;
   ss[n] = ssid;
   pp[n++] = pass;
   // Le nouveau réseau passe en premier ; on garde les autres sans doublon.
   for (int i = 0; i < count && n < MAX_NETWORKS; i++) {
-    String s = prefs.getString(("s" + String(i)).c_str(), "");
+    String s = lprefs.getString(("s" + String(i)).c_str(), "");
     if (s == ssid) continue;
     ss[n] = s;
-    pp[n++] = prefs.getString(("p" + String(i)).c_str(), "");
+    pp[n++] = lprefs.getString(("p" + String(i)).c_str(), "");
   }
   for (int i = 0; i < n; i++) {
-    prefs.putString(("s" + String(i)).c_str(), ss[i]);
-    prefs.putString(("p" + String(i)).c_str(), pp[i]);
+    lprefs.putString(("s" + String(i)).c_str(), ss[i]);
+    lprefs.putString(("p" + String(i)).c_str(), pp[i]);
   }
-  prefs.putInt("ns", n);
-  prefs.putBool("asked", true);
-  prefs.end();
+  lprefs.putInt("ns", n);
+  lprefs.putBool("asked", true);
+  lprefs.end();
 }
 
 static void forgetNetwork(const String &ssid) {
-  prefs.begin("hc", false);
-  int count = prefs.getInt("ns", 0);
+  lprefs.begin("hc", false);
+  int count = lprefs.getInt("ns", 0);
   int out = 0;
   for (int i = 0; i < count; i++) {
-    String s = prefs.getString(("s" + String(i)).c_str(), "");
-    String p = prefs.getString(("p" + String(i)).c_str(), "");
+    String s = lprefs.getString(("s" + String(i)).c_str(), "");
+    String p = lprefs.getString(("p" + String(i)).c_str(), "");
     if (s == ssid) continue;
-    prefs.putString(("s" + String(out)).c_str(), s);
-    prefs.putString(("p" + String(out)).c_str(), p);
+    lprefs.putString(("s" + String(out)).c_str(), s);
+    lprefs.putString(("p" + String(out)).c_str(), p);
     out++;
   }
-  prefs.putInt("ns", out);
-  prefs.end();
+  lprefs.putInt("ns", out);
+  lprefs.end();
   if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == ssid) WiFi.disconnect();
   if (out == 0) wifiState = 0;
 }
@@ -798,12 +888,14 @@ static void addWifiState(JsonDocument &d) {
   w["state"] = connected ? "connected" : STATES[constrain((int)wifiState, 0, 4)];
   w["ssid"] = connected ? WiFi.SSID() : String(wifiTried);
   w["server"] = connected && millis() - lastServerOk < 60000 && lastServerOk > 0;
+  w["pending"] = lprefs.begin("hc", true) && lprefs.getBool("lp", false);
+  lprefs.end();
   JsonArray saved = w["saved"].to<JsonArray>();
-  prefs.begin("hc", true);
-  int count = prefs.getInt("ns", 0);
-  for (int i = 0; i < count; i++) saved.add(prefs.getString(("s" + String(i)).c_str(), ""));
-  d["wifiAsked"] = prefs.getBool("asked", false) || count > 0;
-  prefs.end();
+  lprefs.begin("hc", true);
+  int count = lprefs.getInt("ns", 0);
+  for (int i = 0; i < count; i++) saved.add(lprefs.getString(("s" + String(i)).c_str(), ""));
+  d["wifiAsked"] = lprefs.getBool("asked", false) || count > 0;
+  lprefs.end();
 }
 
 static void sendWifiState() {
@@ -856,9 +948,9 @@ static void handleWifiForget() {
 
 // « Plus tard » : l'appli ne repose plus la question.
 static void handleWifiSkip() {
-  prefs.begin("hc", false);
-  prefs.putBool("asked", true);
-  prefs.end();
+  lprefs.begin("hc", false);
+  lprefs.putBool("asked", true);
+  lprefs.end();
   sendWifiState();
 }
 
@@ -910,9 +1002,9 @@ static void stopDirect() {
   web.stop();
   MDNS.end();
   WiFi.softAPdisconnect(true);
-  prefs.begin("hc", true);
-  bool hasNetworks = prefs.getInt("ns", 0) > 0;
-  prefs.end();
+  lprefs.begin("hc", true);
+  bool hasNetworks = lprefs.getInt("ns", 0) > 0;
+  lprefs.end();
   WiFi.mode(hasNetworks ? WIFI_STA : WIFI_OFF);
   apActive = false;
   directPage = -1;

@@ -650,7 +650,7 @@ async function waitForSync(version) {
 function renderWifi(w) {
   const name = w.ssid ? `« ${w.ssid} »` : '';
   const text = {
-    connected: `Connectée à ${name}${w.server ? ', reliée à hairclip.sxncorp.fr.' : '.'}`,
+    connected: `Connectée à ${name}${w.server ? (w.pending ? ', envoi de tes apparences au site…' : ', le site est à jour.') : '.'}`,
     connecting: `Connexion à ${name}…`,
     failed: `Impossible de se connecter à ${name}. Vérifie le mot de passe, ou que le réseau est à portée.`,
     absent: 'Aucun des réseaux enregistrés n’est à portée.',

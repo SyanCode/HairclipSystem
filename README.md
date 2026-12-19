@@ -110,6 +110,10 @@ partage de connexion). C'est facultatif : **Plus tard** garde le mode direct seu
 (trois au plus, la barrette prend celui qui capte le mieux), d'en changer ou d'en oublier.
 **Utiliser aussi à distance** associe ensuite hairclip.sxncorp.fr à la barrette.
 
+La barrette fait référence : ce qui est modifié en direct est renvoyé au site (médias
+compris) dès qu'elle a internet. Le site et l'appli en direct montrent donc toujours les
+apparences qui sont réellement sur la barrette, prêtes à être modifiées.
+
 ### Boutons
 
 | Bouton | Appui court | Appui long (3 s) |
@@ -162,6 +166,7 @@ présentée par une barrette devient la sienne.
 | `POST` | `asset` | webapp | Envoie un média au format HCF1 |
 | `PUT` | `scene` | webapp | Change l'affichage (voir ci-dessous) |
 | `GET` | `status` | webapp | En ligne, batterie, version affichée |
+| `GET` | `has?hashes=a,b` | barrette | Médias déjà sur le serveur, avant de renvoyer une scène faite en direct |
 
 La barrette ajoute `mv` (tension batterie), `usb`, `rssi` et `v` (version affichée) à ses
 requêtes ; la webapp s'en sert pour l'état et la confirmation de réception.
