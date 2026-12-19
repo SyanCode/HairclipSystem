@@ -557,13 +557,14 @@ static void runPortal() {
 
 struct Button {
   int pin;
-  bool down = false;
-  uint32_t since = 0;
-  bool longFired = false;
+  bool down;
+  uint32_t since;
+  bool longFired;
+  explicit Button(int p) : pin(p), down(false), since(0), longFired(false) {}
 };
 
-Button btnBoot{PIN_BTN_BOOT};
-Button btnKey{PIN_BTN_KEY};
+Button btnBoot(PIN_BTN_BOOT);
+Button btnKey(PIN_BTN_KEY);
 
 // Renvoie 1 pour un appui court, 2 pour un appui long (3 s), 0 sinon.
 static int readButton(Button &b) {
