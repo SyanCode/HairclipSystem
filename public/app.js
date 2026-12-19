@@ -645,6 +645,126 @@ async function waitForSync(version) {
   setMsg('Envoyé. La barrette met du temps à répondre, vérifie son Wi-Fi.');
 }
 
+// ---------- Wi-Fi de la barrette (mode direct) ----------
+
+function renderWifi(w) {
+  const name = w.ssid ? `« ${w.ssid} »` : '';
+  const text = {
+    connected: `Connectée à ${name}${w.server ? ', reliée à hairclip.sxncorp.fr.' : '.'}`,
+    connecting: `Connexion à ${name}…`,
+    failed: `Impossible de se connecter à ${name}. Vérifie le mot de passe, ou que le réseau est à portée.`,
+    absent: 'Aucun des réseaux enregistrés n’est à portée.',
+    off: 'Pas de Wi-Fi externe : la barrette marche en direct uniquement.',
+  }[w.state] || '';
+  $('wifiState').textContent = text;
+  $('wifiState').classList.toggle('bad', w.state === 'failed');
+
+  const list = $('wifiSaved');
+  list.textContent = '';
+  for (const ssid of w.saved || []) {
+    const li = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = ssid;
+    li.appendChild(label);
+    if (w.state === 'connected' && w.ssid === ssid) {
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = 'connectée';
+      li.appendChild(tag);
+    }
+    const forget = document.createElement('button');
+    forget.type = 'button';
+    forget.textContent = 'Oublier';
+    forget.addEventListener('click', async () => {
+      if (!confirm(`Oublier « ${ssid} » ?`)) return;
+      renderWifi(await api('POST', 'wifi/forget', { ssid }));
+    });
+    li.appendChild(forget);
+    list.appendChild(li);
+  }
+}
+
+async function scanWifi() {
+  const button = $('wifiScan');
+  button.disabled = true;
+  button.textContent = 'Recherche des réseaux…';
+  try {
+    let res;
+    try {
+      res = await api('GET', 'wifi/scan');
+    } catch {
+      // La recherche peut couper le Wi-Fi de la barrette une seconde : on réessaie une fois.
+      await new Promise((r) => setTimeout(r, 2500));
+      res = await api('GET', 'wifi/scan');
+    }
+    const select = $('wifiSsid');
+    select.textContent = '';
+    res.networks.sort((a, b) => b.rssi - a.rssi).forEach((n) => {
+      const o = document.createElement('option');
+      o.value = n.ssid;
+      o.textContent = n.secure ? n.ssid : `${n.ssid} (ouvert)`;
+      select.appendChild(o);
+    });
+    if (!res.networks.length) {
+      const o = document.createElement('option');
+      o.value = '';
+      o.textContent = 'Aucun réseau trouvé';
+      select.appendChild(o);
+    }
+    $('wifiForm').hidden = false;
+    $('wifiPass').value = '';
+  } catch {
+    $('wifiState').textContent = 'Recherche impossible pour l’instant, réessaie dans quelques secondes.';
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Ajouter ou changer de réseau';
+  }
+}
+
+async function connectWifi() {
+  const ssid = $('wifiManual').value.trim() || $('wifiSsid').value;
+  if (!ssid) return;
+  const button = $('wifiSave');
+  button.disabled = true;
+  try {
+    renderWifi(await api('POST', 'wifi', { ssid, password: $('wifiPass').value }));
+    $('wifiForm').hidden = true;
+    $('wifiManual').value = '';
+    $('wifiPass').value = '';
+    $('onboarding').hidden = true;
+    // La barrette essaie pendant ~10 s ; son Wi-Fi peut décrocher pendant ce temps.
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      let w;
+      try {
+        w = (await api('GET', 'wifi')).wifi;
+      } catch {
+        continue;
+      }
+      renderWifi(w);
+      if (w.state !== 'connecting') break;
+    }
+  } catch (err) {
+    $('wifiState').textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function bindWifi() {
+  $('wifiScan').addEventListener('click', scanWifi);
+  $('wifiSave').addEventListener('click', connectWifi);
+  $('obYes').addEventListener('click', () => {
+    $('onboarding').hidden = true;
+    $('wifiBox').scrollIntoView({ behavior: 'smooth' });
+    scanWifi();
+  });
+  $('obLater').addEventListener('click', async () => {
+    $('onboarding').hidden = true;
+    try { await api('POST', 'wifi/skip', {}); } catch { /* sera redemandé la prochaine fois */ }
+  });
+}
+
 // ---------- statut ----------
 
 function batteryText(st) {
@@ -697,9 +817,11 @@ async function loadCurrent() {
     throw err;
   }
   showStatus(st);
-  if (st.local && st.pair) {
-    $('localBox').hidden = false;
+  if (st.local) {
+    $('wifiBox').hidden = false;
     $('remoteLink').href = `${st.server}/#pair=${st.pair}`;
+    if (st.wifi) renderWifi(st.wifi);
+    $('onboarding').hidden = Boolean(st.wifiAsked);
   }
   const s = st.scene;
   Object.assign(settings, {
@@ -749,7 +871,10 @@ function start() {
     return;
   }
   $('editor').hidden = false;
-  if (LOCAL) $('forget').hidden = true;
+  if (LOCAL) {
+    $('forget').hidden = true;
+    bindWifi();
+  }
   renderTabs();
   fillForm();
   bindForm();

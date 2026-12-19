@@ -37,6 +37,15 @@
     </section>
 
     <section id="editor" hidden>
+      <div id="onboarding" class="onboarding" hidden>
+        <h2>Connecter la barrette à un Wi-Fi ?</h2>
+        <p>C'est facultatif. Avec le Wi-Fi de la maison ou le partage de connexion de ton téléphone, tu pourras aussi changer l'affichage à distance, depuis hairclip.sxncorp.fr. Sans Wi-Fi, tout marche ici, en direct.</p>
+        <div class="row">
+          <button type="button" id="obYes" class="primary">Choisir un Wi-Fi</button>
+          <button type="button" id="obLater" class="ghost">Plus tard</button>
+        </div>
+      </div>
+
       <div class="slides-bar">
         <div id="slideTabs" class="slide-tabs" role="tablist" aria-label="Apparences"></div>
         <button type="button" id="addSlide" class="ghost add-slide" aria-label="Ajouter une apparence">+ Ajouter</button>
@@ -122,12 +131,22 @@
         <p id="sendMsg" class="send-msg" role="status"></p>
       </div>
 
-      <fieldset id="localBox" hidden>
-        <legend>Mode direct</legend>
-        <p class="hint">Tu es connecté au Wi-Fi de la barrette. Il se coupe tout seul 3 minutes après ta déconnexion.</p>
+      <fieldset id="wifiBox" hidden>
+        <legend>Wi-Fi de la barrette</legend>
+        <p id="wifiState" class="wifi-state" role="status"></p>
+        <ul id="wifiSaved" class="wifi-list"></ul>
+        <button type="button" id="wifiScan">Ajouter ou changer de réseau</button>
+        <div id="wifiForm" class="wifi-form" hidden>
+          <label for="wifiSsid">Réseau</label>
+          <select id="wifiSsid"></select>
+          <input type="text" id="wifiManual" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Ou nom d'un réseau masqué" aria-label="Nom d'un réseau masqué">
+          <label for="wifiPass">Mot de passe</label>
+          <input type="password" id="wifiPass" maxlength="63" autocomplete="off">
+          <button type="button" id="wifiSave" class="primary">Connecter la barrette</button>
+        </div>
+        <p class="hint">Pendant une connexion, le Wi-Fi de la barrette peut couper quelques secondes : ton téléphone s'y reconnecte seul. Elle retient 3 réseaux et prend celui qui capte le mieux.</p>
         <a class="btn-link" id="remoteLink" href="#">Utiliser aussi à distance</a>
-        <p class="hint">Ouvre ce lien une fois revenu sur ton Wi-Fi ou ta 4G : il associe hairclip.sxncorp.fr à cette barrette.</p>
-        <a class="btn-link" href="/wifi">Wi-Fi pour la mise à jour à distance</a>
+        <p class="hint">Ce lien associe hairclip.sxncorp.fr à cette barrette. Ouvre-le une fois revenu sur ton Wi-Fi ou ta 4G.</p>
       </fieldset>
 
       <p class="forget"><button type="button" id="forget" class="link">Oublier cette barrette sur ce téléphone</button></p>

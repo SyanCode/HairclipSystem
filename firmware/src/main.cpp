@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.3.0";
+static const char *FW_VERSION = "0.4.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -59,6 +59,9 @@ volatile int directPage = -1;          // écran du mode direct : -1 caché, 0 Q
 volatile int downloadPct = -1;         // -1 : pas de téléchargement en cours
 volatile bool wifiOnline = false;
 volatile uint32_t lastServerOk = 0;
+// État du Wi-Fi externe, affiché dans l'appli en direct.
+volatile int wifiState = 0;  // 0 aucun réseau enregistré, 1 connexion, 2 connectée, 3 échec, 4 aucun réseau connu à portée
+char wifiTried[33] = "";
 
 struct Slide {
   uint16_t bg = TFT_BLACK;
@@ -315,7 +318,10 @@ static bool connectWifi() {
     passes[i] = prefs.getString(("p" + String(i)).c_str(), "");
   }
   prefs.end();
-  if (count == 0) return false;
+  if (count == 0) {
+    wifiState = 0;
+    return false;
+  }
 
   WiFi.mode(apActive ? WIFI_AP_STA : WIFI_STA);
   WiFi.setSleep(true);
@@ -331,11 +337,19 @@ static bool connectWifi() {
     }
   }
   WiFi.scanDelete();
-  if (best < 0) return false;
+  if (best < 0) {
+    wifiState = 4;
+    return false;
+  }
 
+  strlcpy(wifiTried, ssids[best].c_str(), sizeof(wifiTried));
+  wifiState = 1;
   WiFi.begin(ssids[best].c_str(), passes[best].c_str());
   for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(250);
-  return WiFi.status() == WL_CONNECTED;
+  bool ok = WiFi.status() == WL_CONNECTED;
+  if (!ok) WiFi.disconnect();
+  wifiState = ok ? 2 : 3;
+  return ok;
 }
 
 static String apiUrl(const String &action) {
@@ -464,6 +478,14 @@ static void netTask(void *) {
   for (;;) {
     if (WiFi.status() != WL_CONNECTED) {
       wifiOnline = false;
+      if (wifiState == 2) wifiState = 3;
+      // Chercher un réseau fait changer de canal le Wi-Fi de la barrette et déconnecte le
+      // téléphone : pendant le mode direct, on ne cherche que sur demande.
+      if (apActive && WiFi.softAPgetStationNum() > 0 && !syncRequested) {
+        delay(1000);
+        continue;
+      }
+      syncRequested = false;
       if (!connectWifi()) {
         // Pas de réseau connu à portée : on réessaie dans 30 s (ou sur appui).
         for (int i = 0; i < 300 && !syncRequested; i++) delay(100);
@@ -588,6 +610,8 @@ static void sendError(int code, const char *message) {
   sendJson(code, d);
 }
 
+static void addWifiState(JsonDocument &d);
+
 static void sendLocalStatus() {
   JsonDocument d;
   d["local"] = true;
@@ -599,6 +623,7 @@ static void sendLocalStatus() {
   d["charging"] = onUsbPower();
   d["pair"] = deviceId + "-" + token;
   d["server"] = HC_SERVER;
+  addWifiState(d);
   prefs.begin("hc", true);
   d["version"] = prefs.getUInt("v", 0);
   prefs.end();
@@ -725,91 +750,116 @@ static void handleAssetGet(const String &hash) {
   a.close();
 }
 
-static const char WIFI_HEAD[] PROGMEM =
-    "<!doctype html><html lang=fr><meta charset=utf-8>"
-    "<meta name=viewport content='width=device-width,initial-scale=1'><title>Hairclip · Wi-Fi</title>"
-    "<style>body{font:16px -apple-system,Helvetica,Arial,sans-serif;margin:0 auto;max-width:420px;padding:16px;"
-    "background:#ededea;color:#111}h1{font-size:18px}label{display:block;margin:12px 0 4px}"
-    "input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:10px;border:1px solid #bbb;"
-    "border-radius:8px}button{background:#111;color:#fff;border:0;margin-top:16px}"
-    "li{margin:6px 0}a{color:#d71921}</style>";
-
-static void handleWifiPage() {
-  int found = WiFi.scanNetworks();
-  String html = FPSTR(WIFI_HEAD);
-  html += "<p><a href=/>&larr; Retour</a></p><h1>Wi-Fi pour la mise à jour à distance</h1>"
-          "<p>Facultatif. Avec un Wi-Fi enregistré (box ou partage de connexion), la barrette récupère "
-          "aussi ce que tu envoies depuis hairclip.sxncorp.fr, même loin d'elle.</p>"
-          "<form method=post action=/wifi/save><label for=s>Réseau</label><select id=s name=s>";
-  for (int i = 0; i < found; i++) {
-    String ssid = WiFi.SSID(i);
-    if (ssid == apName()) continue;
-    ssid.replace("&", "&amp;");
-    ssid.replace("<", "&lt;");
-    ssid.replace("\"", "&quot;");
-    html += "<option value=\"" + ssid + "\">" + ssid + "</option>";
-  }
-  WiFi.scanDelete();
-  html += "</select><label for=m>Ou nom du réseau</label><input id=m name=m placeholder='si absent de la liste'>"
-          "<label for=p>Mot de passe</label><input id=p name=p type=password>"
-          "<button>Enregistrer</button></form><h1>Réseaux enregistrés</h1><ul>";
-  prefs.begin("hc", true);
+static void saveNetwork(const String &ssid, const String &pass) {
+  prefs.begin("hc", false);
   int count = prefs.getInt("ns", 0);
-  for (int i = 0; i < count; i++) {
-    String ssid = prefs.getString(("s" + String(i)).c_str(), "");
-    ssid.replace("&", "&amp;");
-    ssid.replace("<", "&lt;");
-    html += "<li>" + ssid + " — <a href=/wifi/forget?i=" + String(i) + ">oublier</a></li>";
+  String ss[MAX_NETWORKS], pp[MAX_NETWORKS];
+  int n = 0;
+  ss[n] = ssid;
+  pp[n++] = pass;
+  // Le nouveau réseau passe en premier ; on garde les autres sans doublon.
+  for (int i = 0; i < count && n < MAX_NETWORKS; i++) {
+    String s = prefs.getString(("s" + String(i)).c_str(), "");
+    if (s == ssid) continue;
+    ss[n] = s;
+    pp[n++] = prefs.getString(("p" + String(i)).c_str(), "");
   }
+  for (int i = 0; i < n; i++) {
+    prefs.putString(("s" + String(i)).c_str(), ss[i]);
+    prefs.putString(("p" + String(i)).c_str(), pp[i]);
+  }
+  prefs.putInt("ns", n);
+  prefs.putBool("asked", true);
   prefs.end();
-  if (count == 0) html += "<li>Aucun.</li>";
-  html += "</ul>";
-  web.send(200, "text/html; charset=utf-8", html);
 }
 
-static void handleWifiSave() {
-  String ssid = web.arg("m").length() ? web.arg("m") : web.arg("s");
-  String pass = web.arg("p");
-  if (ssid.length()) {
-    prefs.begin("hc", false);
-    int count = prefs.getInt("ns", 0);
-    String ss[MAX_NETWORKS], pp[MAX_NETWORKS];
-    int n = 0;
-    ss[n] = ssid;
-    pp[n++] = pass;
-    // Le nouveau réseau passe en premier ; on garde les autres sans doublon.
-    for (int i = 0; i < count && n < MAX_NETWORKS; i++) {
-      String s = prefs.getString(("s" + String(i)).c_str(), "");
-      if (s == ssid) continue;
-      ss[n] = s;
-      pp[n++] = prefs.getString(("p" + String(i)).c_str(), "");
-    }
-    for (int i = 0; i < n; i++) {
-      prefs.putString(("s" + String(i)).c_str(), ss[i]);
-      prefs.putString(("p" + String(i)).c_str(), pp[i]);
-    }
-    prefs.putInt("ns", n);
-    prefs.end();
-    syncRequested = true;  // netTask essaie tout de suite
+static void forgetNetwork(const String &ssid) {
+  prefs.begin("hc", false);
+  int count = prefs.getInt("ns", 0);
+  int out = 0;
+  for (int i = 0; i < count; i++) {
+    String s = prefs.getString(("s" + String(i)).c_str(), "");
+    String p = prefs.getString(("p" + String(i)).c_str(), "");
+    if (s == ssid) continue;
+    prefs.putString(("s" + String(out)).c_str(), s);
+    prefs.putString(("p" + String(out)).c_str(), p);
+    out++;
   }
-  web.sendHeader("Location", "/wifi");
-  web.send(303);
+  prefs.putInt("ns", out);
+  prefs.end();
+  if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == ssid) WiFi.disconnect();
+  if (out == 0) wifiState = 0;
+}
+
+static void addWifiState(JsonDocument &d) {
+  static const char *STATES[] = {"off", "connecting", "connected", "failed", "absent"};
+  JsonObject w = d["wifi"].to<JsonObject>();
+  bool connected = WiFi.status() == WL_CONNECTED;
+  w["state"] = connected ? "connected" : STATES[constrain((int)wifiState, 0, 4)];
+  w["ssid"] = connected ? WiFi.SSID() : String(wifiTried);
+  w["server"] = connected && millis() - lastServerOk < 60000 && lastServerOk > 0;
+  JsonArray saved = w["saved"].to<JsonArray>();
+  prefs.begin("hc", true);
+  int count = prefs.getInt("ns", 0);
+  for (int i = 0; i < count; i++) saved.add(prefs.getString(("s" + String(i)).c_str(), ""));
+  d["wifiAsked"] = prefs.getBool("asked", false) || count > 0;
+  prefs.end();
+}
+
+static void sendWifiState() {
+  JsonDocument d;
+  addWifiState(d);
+  sendJson(200, d);
+}
+
+// Réseaux visibles. Le Wi-Fi de la barrette peut décrocher une seconde pendant la recherche.
+static void handleWifiScan() {
+  int found = WiFi.scanNetworks();
+  JsonDocument d;
+  JsonArray list = d["networks"].to<JsonArray>();
+  for (int i = 0; i < found; i++) {
+    String ssid = WiFi.SSID(i);
+    if (!ssid.length() || ssid == apName()) continue;
+    bool dup = false;
+    for (JsonObject o : list) dup = dup || o["ssid"] == ssid;
+    if (dup) continue;
+    JsonObject o = list.add<JsonObject>();
+    o["ssid"] = ssid;
+    o["rssi"] = WiFi.RSSI(i);
+    o["secure"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+  }
+  WiFi.scanDelete();
+  sendJson(200, d);
+}
+
+static void handleWifiAdd() {
+  JsonDocument body;
+  if (deserializeJson(body, web.arg("plain"))) return sendError(400, "JSON invalide.");
+  String ssid = String(body["ssid"] | "");
+  String pass = String(body["password"] | "");
+  if (!ssid.length() || ssid.length() > 32 || pass.length() > 63) return sendError(400, "Nom ou mot de passe invalide.");
+  saveNetwork(ssid, pass);
+  // On se reconnecte tout de suite sur ce réseau (il est désormais le premier).
+  if (WiFi.status() == WL_CONNECTED) WiFi.disconnect();
+  strlcpy(wifiTried, ssid.c_str(), sizeof(wifiTried));
+  wifiState = 1;
+  syncRequested = true;
+  sendWifiState();
 }
 
 static void handleWifiForget() {
-  int idx = web.arg("i").toInt();
+  JsonDocument body;
+  if (deserializeJson(body, web.arg("plain"))) return sendError(400, "JSON invalide.");
+  forgetNetwork(String(body["ssid"] | ""));
+  sendWifiState();
+}
+
+// « Plus tard » : l'appli ne repose plus la question.
+static void handleWifiSkip() {
   prefs.begin("hc", false);
-  int count = prefs.getInt("ns", 0);
-  if (idx >= 0 && idx < count) {
-    for (int i = idx; i < count - 1; i++) {
-      prefs.putString(("s" + String(i)).c_str(), prefs.getString(("s" + String(i + 1)).c_str(), ""));
-      prefs.putString(("p" + String(i)).c_str(), prefs.getString(("p" + String(i + 1)).c_str(), ""));
-    }
-    prefs.putInt("ns", count - 1);
-  }
+  prefs.putBool("asked", true);
   prefs.end();
-  web.sendHeader("Location", "/wifi");
-  web.send(303);
+  sendWifiState();
 }
 
 // Fichiers de la webapp et routes avec paramètre.
@@ -844,9 +894,11 @@ static void startDirect() {
     routesReady = true;
     web.on("/api/local/scene", HTTP_PUT, handleScene);
     web.on("/api/local/asset", HTTP_POST, handleUploadDone, handleUploadChunk);
-    web.on("/wifi", HTTP_GET, handleWifiPage);
-    web.on("/wifi/save", HTTP_POST, handleWifiSave);
-    web.on("/wifi/forget", HTTP_GET, handleWifiForget);
+    web.on("/api/local/wifi", HTTP_GET, sendWifiState);
+    web.on("/api/local/wifi/scan", HTTP_GET, handleWifiScan);
+    web.on("/api/local/wifi", HTTP_POST, handleWifiAdd);
+    web.on("/api/local/wifi/forget", HTTP_POST, handleWifiForget);
+    web.on("/api/local/wifi/skip", HTTP_POST, handleWifiSkip);
     web.onNotFound(handleOther);
   }
   web.begin();

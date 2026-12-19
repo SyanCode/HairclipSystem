@@ -104,9 +104,11 @@ Pour utiliser ton propre serveur, change `HC_SERVER` dans `firmware/platformio.i
 2. Appuie encore sur `BOOT` : le second QR ouvre l'appli (`http://192.168.4.1`).
 3. Change l'affichage et touche **Envoyer** : c'est immédiat.
 
-Pour la mise à jour à distance : dans l'appli en direct, **Wi-Fi pour la mise à jour à distance**
-enregistre jusqu'à trois réseaux (la barrette prend celui qui capte le mieux), et **Utiliser
-aussi à distance** associe hairclip.sxncorp.fr à la barrette.
+À la première ouverture, l'appli propose de connecter la barrette à un Wi-Fi externe (box ou
+partage de connexion). C'est facultatif : **Plus tard** garde le mode direct seul. La section
+**Wi-Fi de la barrette** permet ensuite à tout moment de voir le réseau utilisé, d'en ajouter
+(trois au plus, la barrette prend celui qui capte le mieux), d'en changer ou d'en oublier.
+**Utiliser aussi à distance** associe ensuite hairclip.sxncorp.fr à la barrette.
 
 ### Boutons
 
@@ -141,8 +143,10 @@ proxy d'au moins 60 s suffit.
 ### API
 
 La barrette expose la même API en mode direct, sous `/api/local/` et sans clé (le Wi-Fi est
-protégé par mot de passe) : `status`, `asset` (envoi en `multipart/form-data`), `asset/<sha256>`
-et `scene`.
+protégé par mot de passe) : `status`, `asset` (envoi en `multipart/form-data`), `asset/<sha256>`,
+`scene`, et pour le Wi-Fi externe : `GET wifi` (état et réseaux enregistrés), `GET wifi/scan`,
+`POST wifi` (`{"ssid","password"}`, connexion immédiate), `POST wifi/forget` (`{"ssid"}`) et
+`POST wifi/skip`.
 
 Sur le serveur, toutes les routes sont sous `/api/d/<id>/` et demandent `Authorization: Bearer <clé>`.
 `<id>` (12 caractères hexa) vient de l'adresse MAC de la carte ; la clé (32 caractères hexa) est
