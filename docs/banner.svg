@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="520" viewBox="0 0 1280 520">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#111111"/>
+      <stop offset="1" stop-color="#050505"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff4f8b"/>
+      <stop offset="0.55" stop-color="#d71921"/>
+      <stop offset="1" stop-color="#5b0c16"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e9e9e6"/>
+      <stop offset="0.5" stop-color="#9c9c98"/>
+      <stop offset="1" stop-color="#d6d6d2"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+    <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#ffffff" fill-opacity="0.06"/>
+    </pattern>
+    <clipPath id="scr"><rect x="779" y="186" width="300" height="160" rx="4"/></clipPath>
+  </defs>
+
+  <rect width="1280" height="520" fill="url(#bg)"/>
+  <rect width="1280" height="520" fill="url(#dots)"/>
+
+  <!-- Texte -->
+  <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" fill="#ededea">
+    <text x="88" y="132" font-family="SF Mono, Menlo, Consolas, monospace" font-size="18" letter-spacing="6" fill="#d71921">HAIRCLIP SYSTEM</text>
+    <text x="84" y="236" font-size="88" font-weight="700" letter-spacing="-2">Hairclip</text>
+    <text x="88" y="292" font-size="27" fill="#bdbdb8">Une barrette à cheveux avec un écran.</text>
+    <text x="88" y="330" font-size="27" fill="#bdbdb8">Texte, photo, GIF ou vidéo, changés depuis</text>
+    <text x="88" y="368" font-size="27" fill="#bdbdb8">ton téléphone en Wi-Fi, en USB ou à distance.</text>
+    <g font-family="SF Mono, Menlo, Consolas, monospace" font-size="15" fill="#8a8a85" letter-spacing="1">
+      <text x="88" y="440">ESP32-S3  ·  WI-FI DIRECT  ·  USB  ·  OPEN SOURCE</text>
+    </g>
+  </g>
+
+  <!-- Barrette : pince métal, plaque acrylique, carte -->
+  <g transform="rotate(-8 930 270)">
+    <!-- pince -->
+    <rect x="752" y="378" width="356" height="18" rx="9" fill="url(#metal)"/>
+    <rect x="768" y="392" width="324" height="8" rx="4" fill="#6f6f6b"/>
+    <circle cx="1094" cy="387" r="6" fill="#bdbdb8"/>
+    <!-- plaque acrylique -->
+    <rect x="726" y="150" width="408" height="234" rx="16" fill="url(#glass)" stroke="#ffffff" stroke-opacity="0.35" stroke-width="2"/>
+    <circle cx="752" cy="176" r="8" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="2"/>
+    <!-- carte -->
+    <rect x="760" y="172" width="356" height="188" rx="8" fill="#0b0b0b" stroke="#2a2a2a" stroke-width="2"/>
+    <rect x="1088" y="246" width="18" height="40" rx="3" fill="#3a3a3a"/>
+    <rect x="1093" y="208" width="10" height="16" rx="2" fill="#bdbdb8"/>
+    <rect x="1093" y="308" width="10" height="16" rx="2" fill="#bdbdb8"/>
+    <!-- écran -->
+    <rect x="779" y="186" width="300" height="160" rx="4" fill="url(#screen)"/>
+    <g clip-path="url(#scr)">
+      <circle cx="1020" cy="210" r="90" fill="#ffffff" fill-opacity="0.10"/>
+      <circle cx="820" cy="350" r="70" fill="#000000" fill-opacity="0.18"/>
+      <text x="812" y="281" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="34" font-weight="700" fill="#000000" fill-opacity="0.35">ask me about my</text>
+      <text x="810" y="279" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="34" font-weight="700" fill="#ffffff">ask me about my</text>
+      <rect x="779" y="332" width="300" height="4" fill="#ffffff" fill-opacity="0.25"/>
+      <rect x="779" y="332" width="170" height="4" fill="#ffffff"/>
+    </g>
+    <!-- reflet sur la plaque -->
+    <path d="M740 166 L820 166 L760 370 L740 370 Z" fill="#ffffff" fill-opacity="0.05"/>
+  </g>
+</svg>

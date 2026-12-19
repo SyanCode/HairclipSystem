@@ -131,12 +131,6 @@
         <p class="hint">Sur la barrette : <span class="mono">IO14</span> passe à l'apparence suivante ; maintenu 3 s, il éteint la barrette, un appui la rallume. <span class="mono">BOOT</span> allume son Wi-Fi pour le mode direct.</p>
       </fieldset>
 
-      <div class="actions">
-        <button type="button" id="send" class="primary">Envoyer à la barrette</button>
-        <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
-        <p id="sendMsg" class="send-msg" role="status"></p>
-      </div>
-
       <fieldset id="wifiBox" hidden>
         <legend>Wi-Fi de la barrette</legend>
         <p id="wifiState" class="wifi-state" role="status"></p>
@@ -154,6 +148,13 @@
         <a class="btn-link" id="remoteLink" href="#">Utiliser aussi à distance</a>
         <p class="hint">Ce lien associe hairclip.sxncorp.fr à cette barrette. Ouvre-le une fois revenu sur ton Wi-Fi ou ta 4G.</p>
       </fieldset>
+
+      <div class="actions">
+        <button type="button" id="send" class="primary">Envoyer à la barrette</button>
+        <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
+        <p id="sendMsg" class="send-msg" role="status"></p>
+      </div>
+
 
       <p id="usbLine" class="forget" hidden><button type="button" id="usbConnect" class="link">Modifier par câble USB</button></p>
       <p class="forget"><button type="button" id="forget" class="link">Oublier cette barrette sur ce téléphone</button></p>

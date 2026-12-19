@@ -1,190 +1,229 @@
-# HairclipSystem
+<div align="center">
 
-Une barrette à cheveux avec un petit écran couleur : texte qui défile, photo, GIF ou extrait de
-vidéo, que tu changes depuis ton téléphone ou ton ordinateur.
+<img src="docs/banner.svg" alt="Hairclip : une barrette à cheveux avec un écran couleur" width="100%">
 
-- **Jusqu'à 8 apparences** enregistrées sur la barrette, avec un bouton pour passer de l'une à l'autre
-  (ou un défilement automatique).
-- **Trois façons de la modifier**, avec la même appli : en Wi-Fi direct (sans réseau ni internet),
-  par câble USB depuis un ordinateur, ou à distance depuis
-  [hairclip.sxncorp.fr](https://hairclip.sxncorp.fr).
-- **Tout reste sur la barrette** : elle affiche sa dernière apparence au démarrage, même hors ligne,
-  et l'appli retrouve toujours les apparences qui y sont enregistrées.
-- Open source (MIT) : firmware, serveur et appli.
+<br>
 
-## Sommaire
+[![Release](https://img.shields.io/github/v/release/SyanCode/HairclipSystem?style=flat-square&color=111111&label=firmware)](https://github.com/SyanCode/HairclipSystem/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/SyanCode/HairclipSystem/firmware.yml?branch=main&style=flat-square&label=build)](https://github.com/SyanCode/HairclipSystem/actions/workflows/firmware.yml)
+[![Licence MIT](https://img.shields.io/badge/licence-MIT-111111?style=flat-square)](LICENSE)
+[![ESP32-S3](https://img.shields.io/badge/ESP32--S3-LilyGO%20T--Display--S3-d71921?style=flat-square)](https://github.com/Xinyuan-LilyGO/T-Display-S3)
+[![Node.js](https://img.shields.io/badge/serveur-Node.js%20sans%20d%C3%A9pendance-111111?style=flat-square)](server/index.js)
 
-1. [Matériel et montage](#matériel-et-montage)
-2. [Installer le firmware](#installer-le-firmware)
-3. [Utiliser la barrette](#utiliser-la-barrette)
-4. [Sécurité de la batterie](#sécurité-de-la-batterie)
-5. [Héberger son propre serveur](#héberger-son-propre-serveur)
-6. [Pour les développeurs](#pour-les-développeurs)
-7. [Limites connues](#limites-connues)
+**[Ouvrir l'appli](https://hairclip.sxncorp.fr)** &nbsp;·&nbsp;
+**[Télécharger le firmware](https://github.com/SyanCode/HairclipSystem/releases/latest)** &nbsp;·&nbsp;
+**[Documentation technique](#documentation-technique)**
 
-## Matériel et montage
+</div>
 
-| Pièce | Ce qu'il faut savoir |
-|---|---|
-| **LilyGO T-Display-S3** (ESP32-S3, écran 1,9" 170×320, 16 Mo flash, 8 Mo PSRAM) | Version « sans broches soudées » : aucune soudure |
-| **Batterie LiPo 3,7 V protégée** (PCM), prise **JST 1,25 mm** 2 broches, **500 mAh ou plus** | Format 602535 (6×25×35 mm) : elle se cache sous la carte. Voir la [sécurité](#sécurité-de-la-batterie) |
-| **Plaque acrylique transparente** environ 30×70 mm, 2 à 3 mm | Des « ébauches de porte-clés en acrylique 3×7 cm » font l'affaire |
-| **Barrette française (automatique) vierge** de 6 cm | Pas de barrette clic-clac : elle ne se fermerait plus sous une plaque rigide |
-| **Colle forte** et **adhésif double face** | La colle pour la barrette, l'adhésif pour la batterie et la carte |
+<br>
 
-Empilement, de bas en haut :
+Hairclip transforme une carte **LilyGO T-Display-S3** en barrette à cheveux connectée. Tu y
+enregistres jusqu'à huit apparences (photo, GIF, extrait de vidéo, texte qui défile) et tu passes
+de l'une à l'autre d'un appui sur la barrette. On la modifie depuis n'importe quel téléphone ou
+ordinateur, **sans application à installer**, sans compte, et même sans internet.
 
-```
-écran / carte T-Display-S3     ← posée sur la batterie (adhésif)
-batterie LiPo                  ← isolée, jamais collée
-plaque acrylique
-barrette                       ← collée sous la plaque
-```
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/app-apparences.png" alt="Apparences et aperçu en direct" width="250"></td>
+    <td align="center" width="33%"><img src="docs/app-texte.png" alt="Réglages du texte et de la barrette" width="250"></td>
+    <td align="center" width="33%"><img src="docs/app-wifi.png" alt="Gestion du Wi-Fi de la barrette" width="250"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Apparences</b><br>aperçu fidèle à l'écran</sub></td>
+    <td align="center"><sub><b>Texte et réglages</b><br>couleur, taille, défilement</sub></td>
+    <td align="center"><sub><b>Wi-Fi</b><br>facultatif, réglable à tout moment</sub></td>
+  </tr>
+</table>
+</div>
 
-Garde la prise USB-C accessible : elle sert à recharger et à modifier la barrette par câble.
+## Points forts
 
-## Installer le firmware
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Trois façons de la modifier</b><br>
+      En Wi-Fi direct depuis un téléphone, par câble USB depuis un ordinateur, ou à distance
+      depuis le site. La même appli partout.
+    </td>
+    <td width="50%" valign="top">
+      <b>Aucun réseau requis</b><br>
+      La barrette crée son propre Wi-Fi et sert elle-même l'appli. Rien à configurer, aucune
+      connexion internet nécessaire.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <b>Huit apparences, un bouton</b><br>
+      Photos, GIF, vidéos de 4 s, texte qui défile, combinés à volonté. Le changement est
+      instantané, ou automatique toutes les N secondes.
+    </td>
+    <td valign="top">
+      <b>La barrette fait référence</b><br>
+      Tout est stocké sur la carte : elle affiche sa dernière apparence au démarrage, et l'appli
+      retrouve toujours ce qui y est enregistré.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <b>Conversion dans le navigateur</b><br>
+      Cadrage, tramage ordonné et conversion RGB565 sont faits sur le téléphone : la barrette
+      n'a plus qu'à afficher.
+    </td>
+    <td valign="top">
+      <b>Pensée pour la batterie</b><br>
+      Wi-Fi coupé automatiquement après usage, veille profonde en un appui, luminosité réglable.
+    </td>
+  </tr>
+</table>
 
-Le plus simple, sans rien installer, depuis Chrome ou Edge sur un ordinateur :
+## Démarrage rapide
 
-1. Télécharge **`hairclip-firmware.bin`** dans la
-   [dernière release](https://github.com/SyanCode/HairclipSystem/releases/latest).
-   C'est bien le `.bin` qu'il faut flasher, pas un zip.
-2. Branche la carte avec un câble USB-C qui transfère les données.
-3. Ouvre [esp.huhn.me](https://esp.huhn.me), clique **Connect** et choisis le port de la carte.
-4. Choisis le fichier à l'adresse **`0x0`**, puis **Program**.
-5. Débranche et rebranche la carte.
+**1. Flasher la carte** : depuis Chrome ou Edge, sans rien installer.
 
-Si la carte n'apparaît pas : maintiens `BOOT`, appuie sur `RST`, relâche `BOOT`, puis recommence.
-Mettre à jour le firmware conserve les apparences, les réseaux Wi-Fi et l'appairage.
+1. Télécharge **`hairclip-firmware.bin`** dans la [dernière release](https://github.com/SyanCode/HairclipSystem/releases/latest).
+2. Branche la carte en USB-C, ouvre **[esp.huhn.me](https://esp.huhn.me)**, clique **Connect** et choisis son port.
+3. Ajoute le fichier à l'adresse **`0x0`**, clique **Program**, puis débranche et rebranche.
 
-Avec PlatformIO : `cd firmware && pio run -t upload`.
+> [!TIP]
+> Si la carte n'apparaît pas : maintiens `BOOT`, appuie sur `RST`, relâche `BOOT`, puis recommence.
+> Une mise à jour du firmware conserve les apparences, les réseaux Wi-Fi et l'appairage.
 
-## Utiliser la barrette
+**2. Se connecter** : la barrette affiche un QR code au premier démarrage. Scanne-le pour rejoindre
+son Wi-Fi, appuie sur `BOOT`, puis scanne le second QR pour ouvrir l'appli.
 
-### Les boutons
+**3. Personnaliser** : ajoute tes apparences, touche **Envoyer**. C'est affiché.
+
+## Trois façons de la modifier
+
+| | Wi-Fi direct | Câble USB | À distance |
+|---|---|---|---|
+| **Depuis** | iPhone, Android, ordinateur | Ordinateur (Chrome, Edge) | Partout, sur hairclip.sxncorp.fr |
+| **Internet** | Non | Non | Oui, pour la barrette et le téléphone |
+| **Préparation** | Aucune | Aucune | Un Wi-Fi enregistré dans la barrette |
+| **Comment** | `BOOT`, puis scanner les deux QR | **Brancher en USB** sur le site | Lien **Utiliser aussi à distance** |
+
+> [!NOTE]
+> Safari ne donne aucun accès à l'USB : sur iPhone, la modification se fait en Wi-Fi direct ou à
+> distance. Sur Android, l'USB dépend de la version de Chrome.
+
+Les changements faits en direct ou en USB sont renvoyés au site dès que la barrette a internet :
+le site affiche toujours ce qu'il y a réellement sur la barrette.
+
+## Sur la barrette
 
 | Bouton | Appui court | Appui long (3 s) |
 |---|---|---|
-| `BOOT` (GPIO 0) | Allume le Wi-Fi de la barrette et affiche ses QR codes (Wi-Fi, puis appli), puis ferme | Coupe le Wi-Fi de la barrette |
-| `IO14` (GPIO 14) | Apparence suivante | Éteint la barrette (un appui la rallume) |
+| `BOOT` · GPIO 0 | Allume le Wi-Fi direct et affiche les QR codes (Wi-Fi, puis appli) | Coupe le Wi-Fi direct |
+| `IO14` · GPIO 14 | Apparence suivante | Éteint la barrette ; un appui la rallume |
 
-### En Wi-Fi direct (iPhone, Android, ordinateur)
+Le Wi-Fi direct se coupe seul trois minutes après le départ du dernier téléphone. Un Wi-Fi externe
+(box, partage de connexion) est facultatif : l'appli le propose à la première connexion et le
+gère ensuite dans la section **Wi-Fi de la barrette**, avec trois réseaux mémorisés.
 
-La barrette crée son propre réseau, protégé par mot de passe. Aucun internet n'est nécessaire.
+## Matériel
 
-1. Appuie sur `BOOT` (c'est automatique au tout premier démarrage) : un QR code s'affiche.
-   Scanne-le pour rejoindre le Wi-Fi `Hairclip-XXXX`. Le téléphone le retient pour la suite.
-2. Appuie encore sur `BOOT` et scanne le second QR, ou ouvre `http://192.168.4.1`
-   (`hairclip.local` marche aussi sur iPhone et ordinateur).
-3. Modifie tes apparences, puis **Envoyer** : c'est immédiat.
-
-Le Wi-Fi de la barrette se coupe seul 3 minutes après le départ du dernier téléphone.
-Pendant ce temps, iOS peut signaler un réseau « sans internet » : c'est normal, la 4G/5G prend le relais.
-
-### Par câble USB (ordinateur)
-
-Barrette branchée à l'ordinateur, ouvre [hairclip.sxncorp.fr](https://hairclip.sxncorp.fr) dans
-**Chrome ou Edge** et clique **Brancher en USB**. Aucun appairage n'est nécessaire : l'appli lit
-les apparences de la barrette et envoie tes changements par le câble, qui la recharge en même temps.
-
-L'USB passe par Web Serial : Chrome et Edge sur ordinateur, et Chrome sur Android selon la version.
-**Ce n'est pas possible depuis un iPhone** : Safari n'a pas d'accès à l'USB. Sur iPhone, utilise
-le Wi-Fi direct.
-
-### À distance (facultatif)
-
-Pour changer l'affichage de loin, la barrette doit connaître un Wi-Fi qui a internet.
-
-1. Dans l'appli en Wi-Fi direct, à la première ouverture, choisis **Choisir un Wi-Fi** (ou plus tard,
-   dans la section **Wi-Fi de la barrette**). Elle retient trois réseaux, par exemple la box et le
-   partage de connexion du téléphone, et prend celui qui capte le mieux.
-2. Touche **Utiliser aussi à distance** : ce lien associe hairclip.sxncorp.fr à ta barrette.
-   Ouvre-le une fois revenu sur ton Wi-Fi ou ta 4G.
-
-Les changements faits en direct ou en USB sont renvoyés au site dès que la barrette a internet :
-le site montre toujours ce qu'il y a sur la barrette.
-
-Si tu désactives **Rester connectée**, la barrette coupe le Wi-Fi externe une fois l'affichage
-reçu, pour économiser la batterie. Un appui sur `BOOT` la reconnecte.
-
-## Sécurité de la batterie
-
-La carte recharge la batterie par l'USB-C à environ 500 mA. Une LiPo ne devrait pas être
-chargée au-delà de sa capacité par heure (1C) : **prends 500 mAh ou plus**. Une petite batterie
-de 150 mAh marche, mais elle chauffe et s'use à chaque recharge.
-
-- Vérifie la polarité avant de brancher : sur les prises JST 1,25, le rouge et le noir ne sont pas
-  toujours dans le même ordre. Le fil rouge doit arriver sur le `+` marqué à côté de la prise.
-- **Ne recharge jamais la barrette pendant qu'elle est portée.** Recharge-la posée sur une surface
-  qui ne brûle pas, en restant à côté.
-- Isole la batterie du métal de la barrette, et ne la colle pas.
-- Une batterie gonflée ne se réutilise pas : dépose-la dans un point de collecte.
-
-Autonomie estimée, pas encore mesurée : 3 à 4 h avec une 500 mAh et la luminosité élevée, nettement
-plus en baissant la luminosité. Éteinte (`IO14` maintenu), la carte consomme encore un peu :
-pour la ranger plusieurs semaines, débranche la batterie.
-
-## Héberger son propre serveur
-
-Le serveur (`server/`) sert l'appli et relaie les changements à distance. Il n'a aucune dépendance.
-
-```sh
-npm start            # Node.js 18 ou plus, port 7110
-```
-
-| Variable | Défaut | Rôle |
+| Pièce | Référence conseillée | Remarque |
 |---|---|---|
-| `PORT` | `7110` | Port HTTP |
-| `DATA_DIR` | `~/.hairclip-data` | Barrettes et médias, à garder hors du dossier de l'app |
-
-Place un proxy HTTPS devant (nginx, Caddy) avec un délai d'au moins 60 s : la barrette garde une
-requête ouverte 25 s (long polling). Pour qu'une barrette utilise ton serveur, change `HC_SERVER`
-dans `firmware/platformio.ini` et recompile.
-
-## Pour les développeurs
-
-### Organisation
+| Carte | LilyGO T-Display-S3, version sans broches soudées | ESP32-S3, écran 1,9" 170×320, 16 Mo flash, 8 Mo PSRAM |
+| Batterie | LiPo 3,7 V protégée, 602535 (500 mAh), prise JST 1,25 mm | Cachée sous la carte (6×25×35 mm) |
+| Support | Plaque acrylique transparente 30×70 mm, 2 à 3 mm | Ébauche de porte-clés en acrylique |
+| Pince | Barrette française (automatique) vierge, 6 cm | Pas de clic-clac, qui ne se fermerait plus |
+| Fixation | Colle forte, adhésif double face | Jamais de colle sur la batterie |
 
 ```
-firmware/   programme de la barrette (PlatformIO, Arduino, TFT_eSPI, ArduinoJson)
-  src/main.cpp          affichage, Wi-Fi direct, USB, synchro avec le serveur
-  tools/embed_web.py    embarque public/ dans le firmware (gzip) à chaque compilation
-server/     serveur Node.js sans dépendance
-public/     appli web (HTML, CSS, JS sans framework), servie par le serveur ET par la barrette
+  ┌─────────────────────────────┐   carte T-Display-S3, écran vers le haut
+  ├─────────────────────────────┤   batterie LiPo, isolée
+  ╞═════════════════════════════╡   plaque acrylique
+       ╰───────────────────╯         barrette, collée sous la plaque
 ```
 
-L'appli détecte où elle tourne : servie par la barrette (`192.168.4.1`), elle parle à l'API locale ;
-sur le site, au serveur, ou à la barrette par USB si elle est branchée.
+> [!WARNING]
+> **Batterie LiPo.** La carte recharge à environ 500 mA : prends une batterie de **500 mAh ou plus**.
+> Vérifie la polarité avant de brancher (le fil rouge sur le `+` marqué près de la prise).
+> **Ne recharge jamais la barrette pendant qu'elle est portée** : pose-la sur une surface qui ne
+> brûle pas et reste à côté. Une batterie gonflée ne se réutilise pas.
 
-### Architecture du firmware
+Autonomie estimée (pas encore mesurée) : 3 à 4 h avec 500 mAh et la luminosité élevée, nettement
+plus en la baissant. Pour ranger la barrette plusieurs semaines, débranche la batterie.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Navigateur
+        A[Appli web<br/>conversion RGB565]
+    end
+    subgraph Barrette["Barrette · ESP32-S3"]
+        L[localTask<br/>Wi-Fi direct + API locale]
+        U[usbTask<br/>Web Serial]
+        N[netTask<br/>synchro serveur]
+        F[(LittleFS<br/>scène + médias)]
+        D[loop<br/>affichage PSRAM]
+    end
+    S[Serveur Node.js<br/>hairclip.sxncorp.fr]
+
+    A -- Wi-Fi direct --> L
+    A -- câble USB --> U
+    A -- HTTPS --> S
+    S <-- long polling --> N
+    L --> F
+    U --> F
+    N --> F
+    F --> D
+```
+
+La même appli (`public/`) est servie par le site **et** embarquée dans le firmware. Elle détecte
+où elle tourne et choisit son transport : API locale, USB ou serveur.
+
+| Dossier | Contenu |
+|---|---|
+| [`firmware/`](firmware) | Programme de la barrette : PlatformIO, Arduino, TFT_eSPI, ArduinoJson |
+| [`server/`](server) | Serveur Node.js sans aucune dépendance : appli, API, long polling |
+| [`public/`](public) | Appli web en HTML, CSS et JavaScript, sans framework ni build |
+
+## Documentation technique
+
+<details>
+<summary><b>Firmware : tâches et stockage</b></summary>
+
+<br>
 
 | Tâche | Cœur | Rôle |
 |---|---|---|
-| `loop` | 1 | Affichage (sprite 320×170 en PSRAM), boutons, apparences |
-| `netTask` | 0 | Wi-Fi externe, long polling vers le serveur, téléchargement et renvoi des médias |
-| `localTask` | 0 | Wi-Fi direct : point d'accès, serveur web et API locale |
+| `loop` | 1 | Affichage via un sprite 320×170 en PSRAM, boutons, apparences |
+| `netTask` | 0 | Wi-Fi externe, long polling, téléchargement et renvoi des médias |
+| `localTask` | 0 | Point d'accès, serveur web et API locale |
 | `usbTask` | 0 | Commandes reçues par le câble USB |
 
-Les médias sont stockés dans LittleFS (`/a/<sha256>.bin`) et la scène dans `/scene.json`. Au
-chargement, toutes les images de toutes les apparences sont copiées en PSRAM : changer
-d'apparence est instantané.
+Les médias sont stockés dans LittleFS sous `/a/<sha256>.bin`, la scène dans `/scene.json`. Au
+chargement, toutes les images de toutes les apparences sont copiées en PSRAM : changer d'apparence
+ne demande aucune lecture en flash. `tools/embed_web.py` compresse `public/` en gzip et l'embarque
+dans le firmware à chaque compilation.
 
-### Format de média HCF1
+</details>
 
-La conversion (cadrage, tramage ordonné, RGB565) est faite dans le navigateur ; la barrette et
-le serveur ne font que stocker et afficher.
+<details>
+<summary><b>Format de média HCF1</b></summary>
+
+<br>
 
 ```
-"HCF1" | largeur u16 | hauteur u16 | images u16 | réservé u16     (little-endian)
+"HCF1" | largeur u16 | hauteur u16 | images u16 | réservé u16      little-endian
 durée de chaque image en ms, u16 × images
-images en RGB565 big-endian, 320 × 170 × 2 octets chacune
+images RGB565 big-endian, 320 × 170 × 2 octets chacune
 ```
 
 48 images au plus, toutes apparences confondues (environ 5,2 Mo). Le big-endian correspond à
 l'ordre d'octets des sprites TFT_eSPI : chaque image est copiée telle quelle dans le tampon.
 
-### Scène
+</details>
+
+<details>
+<summary><b>Scène</b></summary>
+
+<br>
 
 ```json
 {
@@ -202,62 +241,118 @@ l'ordre d'octets des sprites TFT_eSPI : chaque image est copiée telle quelle da
 }
 ```
 
-De 1 à 8 apparences. `size` va de 1 à 3 ; `speed` est en pixels par seconde (0 : texte fixe et
-centré) ; `position` vaut `top`, `center` ou `bottom` ; `autoSwitch` est en secondes (0 : au bouton).
+| Champ | Valeurs |
+|---|---|
+| `slides` | 1 à 8 apparences |
+| `text.size` | 1 à 3 |
+| `text.speed` | pixels par seconde ; 0 pour un texte fixe et centré |
+| `text.position` | `top`, `center` ou `bottom` |
+| `autoSwitch` | secondes entre deux apparences ; 0 pour le bouton seul |
 
-### API du serveur
+</details>
 
-Routes sous `/api/d/<id>/`, avec `Authorization: Bearer <clé>`. L'`<id>` (12 caractères hexa)
-vient de l'adresse MAC ; la clé (32 caractères hexa) est tirée au hasard au premier démarrage.
-La première clé présentée par une barrette devient la sienne.
+<details>
+<summary><b>API du serveur</b></summary>
 
-| Méthode | Route | Appelée par | Rôle |
+<br>
+
+Routes sous `/api/d/<id>/` avec `Authorization: Bearer <clé>`. L'identifiant (12 caractères
+hexadécimaux) vient de l'adresse MAC ; la clé (32 caractères) est tirée au hasard au premier
+démarrage. La première clé présentée par une barrette devient la sienne.
+
+| Méthode | Route | Appelant | Rôle |
 |---|---|---|---|
-| `POST` | `hello` | barrette | S'annonce (et s'enregistre au premier appel) |
-| `GET` | `poll?v=<version>` | barrette | Renvoie la scène dès qu'elle change (25 s max) |
-| `GET` | `has?hashes=a,b` | barrette | Médias déjà présents, avant de renvoyer une scène faite en direct |
+| `POST` | `hello` | barrette | S'annonce et s'enregistre au premier appel |
+| `GET` | `poll?v=<version>` | barrette | Répond dès que la scène change (25 s max) |
+| `GET` | `has?hashes=a,b` | barrette | Médias déjà présents sur le serveur |
 | `GET` | `asset/<sha256>` | barrette, appli | Télécharge un média |
 | `POST` | `asset` | barrette, appli | Envoie un média HCF1 |
 | `PUT` | `scene` | barrette, appli | Change l'affichage |
 | `GET` | `status` | appli | En ligne, batterie, version affichée |
 
-### API locale (Wi-Fi direct)
+</details>
 
-Mêmes routes sous `/api/local/`, sans clé : le réseau de la barrette est protégé par mot de
-passe. `status`, `asset` (en `multipart/form-data`), `asset/<sha256>`, `scene`, et pour le Wi-Fi
-externe : `GET wifi`, `GET wifi/scan`, `POST wifi` (`{"ssid","password"}`),
-`POST wifi/forget` (`{"ssid"}`), `POST wifi/skip`.
+<details>
+<summary><b>API locale (Wi-Fi direct)</b></summary>
 
-### Protocole USB
+<br>
 
-115 200 bauds. Une commande JSON par ligne ; chaque réponse est une ligne qui commence par `@`
-(le reste de la ligne série est ignoré).
+Mêmes routes sous `/api/local/`, sans clé : le réseau de la barrette est protégé par mot de passe.
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| `GET` | `status` | État, scène, Wi-Fi externe, lien d'appairage |
+| `POST` | `asset` | Média en `multipart/form-data` |
+| `GET` | `asset/<sha256>` | Télécharge un média |
+| `PUT` | `scene` | Change l'affichage |
+| `GET` | `wifi` · `wifi/scan` | État du Wi-Fi externe · réseaux visibles |
+| `POST` | `wifi` · `wifi/forget` · `wifi/skip` | Ajouter `{ssid, password}` · oublier `{ssid}` · ne plus proposer |
+
+</details>
+
+<details>
+<summary><b>Protocole USB</b></summary>
+
+<br>
+
+115 200 bauds. Une commande JSON par ligne ; chaque réponse est une ligne commençant par `@`,
+le reste de la sortie série est ignoré.
 
 | Commande | Réponse |
 |---|---|
-| `{"op":"status"}` | `@{"op":"status",...}`, comme l'API locale |
+| `{"op":"status"}` | `@{"op":"status", …}` |
 | `{"op":"get","hash":"…"}` | `@{"op":"get","size":n}` puis `n` octets |
-| `{"op":"asset","size":n}` | `@{"op":"ready"}` ; envoyer `n` octets par blocs de 16 Ko, chacun confirmé par `@{"op":"ack","got":…}` ; puis `@{"op":"asset","hash":…}` |
-| `{"op":"scene","size":n}` | `@{"op":"ready"}` ; envoyer les `n` octets du JSON ; puis `@{"op":"scene",...}` |
+| `{"op":"asset","size":n}` | `@{"op":"ready"}`, puis `n` octets par blocs de 16 Ko confirmés par `@{"op":"ack","got":…}`, puis `@{"op":"asset","hash":…}` |
+| `{"op":"scene","size":n}` | `@{"op":"ready"}`, puis les `n` octets du JSON, puis `@{"op":"scene", …}` |
 
-Une erreur répond `@{"ok":false,"error":"…"}`.
+En cas d'erreur : `@{"ok":false,"error":"…"}`.
 
-### Releases
+</details>
+
+<details>
+<summary><b>Héberger son propre serveur</b></summary>
+
+<br>
+
+```sh
+npm start        # Node.js 18 ou plus, port 7110
+```
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `PORT` | `7110` | Port HTTP |
+| `DATA_DIR` | `~/.hairclip-data` | Barrettes et médias, hors du dossier de l'app |
+
+Place un proxy HTTPS devant (nginx, Caddy) avec un délai d'au moins 60 s, la barrette gardant une
+requête ouverte 25 s. Pour qu'une barrette utilise ton serveur, change `HC_SERVER` dans
+`firmware/platformio.ini` et recompile.
+
+</details>
+
+<details>
+<summary><b>Compiler et publier</b></summary>
+
+<br>
+
+```sh
+cd firmware
+pio run -t upload       # compile et flashe
+pio device monitor      # journal série
+```
 
 Chaque push compile le firmware sur GitHub Actions. Sur `main`, une nouvelle valeur de
-`FW_VERSION` (dans `firmware/src/main.cpp`) publie automatiquement la release correspondante,
-avec `hairclip-firmware.bin` (image complète, `0x0`) et `firmware.bin` (application seule, `0x10000`).
+`FW_VERSION` dans `firmware/src/main.cpp` publie automatiquement la release, avec
+`hairclip-firmware.bin` (image complète, `0x0`) et `firmware.bin` (application seule, `0x10000`).
+
+</details>
 
 ## Limites connues
 
-- Le texte n'utilise que l'ASCII (polices FreeFont) : l'appli retire les accents et remplace
-  les emojis par `?`.
-- Une vidéo est découpée en 4 s maximum, à 12 images par seconde.
-- Si la barrette est modifiée à distance pendant qu'elle est hors ligne, puis en direct ou en USB,
-  c'est la version faite sur place qui l'emporte quand elle se reconnecte.
-- La barrette ne vérifie pas le certificat HTTPS du serveur ; sa clé ne donne accès qu'à son propre
-  affichage.
+- Le texte utilise les polices FreeFont, limitées à l'ASCII : l'appli retire les accents et remplace les emojis par `?`.
+- Une vidéo est découpée en 4 s au maximum, à 12 images par seconde.
+- Si la barrette est modifiée à distance pendant qu'elle est hors ligne, puis sur place, la version faite sur place l'emporte.
+- La barrette ne vérifie pas le certificat HTTPS du serveur ; sa clé ne donne accès qu'à son propre affichage.
 
 ## Licence
 
-MIT, voir [LICENSE](LICENSE).
+Distribué sous licence [MIT](LICENSE). Conçu par [Syan](https://github.com/SyanCode).
