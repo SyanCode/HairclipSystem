@@ -3,8 +3,8 @@ name: Firmware
 on:
   push:
     branches: ['**']
-    paths: ['firmware/**', '.github/workflows/firmware.yml']
     tags: ['v*']
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
   pull_request:
     paths: ['firmware/**']
   workflow_dispatch:
