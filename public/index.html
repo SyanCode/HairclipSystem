@@ -28,6 +28,12 @@
         <li>Scanne-le pour rejoindre le Wi-Fi <span class="mono">Hairclip-…</span>, puis appuie encore sur <span class="mono">BOOT</span> et scanne le second QR (ou ouvre <span class="mono">192.168.4.1</span>).</li>
       </ol>
       <p>Pour changer l'affichage depuis ce site, même loin de la barrette : dans l'appli en direct, touche « Utiliser aussi à distance ». La barrette doit alors connaître un Wi-Fi (box ou partage de connexion).</p>
+      <div id="usbPair" class="usb-box" hidden>
+        <p><strong>La barrette est branchée à cet ordinateur ?</strong> Modifie-la directement par le câble USB, sans Wi-Fi ni appairage.</p>
+        <button type="button" id="usbPairBtn" class="primary">Brancher en USB</button>
+        <p id="usbErr" class="error" role="alert"></p>
+      </div>
+
       <form id="pairForm" class="pair-form">
         <label for="pairCode">Ou colle le lien du QR code</label>
         <input id="pairCode" autocomplete="off" spellcheck="false" placeholder="https://hairclip.sxncorp.fr/#pair=…">
@@ -149,6 +155,7 @@
         <p class="hint">Ce lien associe hairclip.sxncorp.fr à cette barrette. Ouvre-le une fois revenu sur ton Wi-Fi ou ta 4G.</p>
       </fieldset>
 
+      <p id="usbLine" class="forget" hidden><button type="button" id="usbConnect" class="link">Modifier par câble USB</button></p>
       <p class="forget"><button type="button" id="forget" class="link">Oublier cette barrette sur ce téléphone</button></p>
     </section>
   </main>
@@ -158,6 +165,7 @@
   </footer>
 
   <script src="/gif.js"></script>
+  <script src="/usb.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

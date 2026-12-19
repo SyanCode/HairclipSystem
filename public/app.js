@@ -59,9 +59,21 @@ device = LOCAL ? { id: 'local' } : storage('get');
 
 // ---------- API ----------
 
+// Liaison USB en cours (Web Serial), sinon null.
+let usb = null;
+
+// Même interface que l'API HTTP, mais par le câble USB.
+async function usbApi(method, action, body) {
+  if (action === 'status') return usb.status();
+  if (action.startsWith('asset/') && method === 'GET') return usb.getAsset(action.slice(6));
+  if (action === 'scene' && method === 'PUT') return usb.putScene(body);
+  throw new Error('Non disponible en USB.');
+}
+
 const apiUrl = (action) => (LOCAL ? `/api/local/${action}` : `/api/d/${device.id}/${action}`);
 
 async function api(method, action, body) {
+  if (usb) return usbApi(method, action, body);
   const headers = LOCAL ? {} : { Authorization: `Bearer ${device.token}` };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(apiUrl(action), {
@@ -81,6 +93,7 @@ async function api(method, action, body) {
 
 // Envoi du média avec une barre de progression (fetch ne donne pas l'avancement).
 function uploadAsset(bytes, onProgress) {
+  if (usb) return usb.putAsset(bytes, onProgress);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', apiUrl('asset'));
@@ -624,7 +637,7 @@ async function send() {
 }
 
 async function waitForSync(version) {
-  if (LOCAL) {
+  if (LOCAL || usb) {
     setMsg('C’est affiché sur la barrette.');
     return;
   }
@@ -788,7 +801,7 @@ function showStatus(st) {
   lastStatus = st;
   $('status').hidden = false;
   $('statusDot').classList.toggle('on', st.online);
-  $('statusText').textContent = st.local ? 'en direct' : st.online ? 'en ligne' : `hors ligne · ${ago(st.lastSeen)}`;
+  $('statusText').textContent = st.usb ? 'en USB' : st.local ? 'en direct' : st.online ? 'en ligne' : `hors ligne · ${ago(st.lastSeen)}`;
   $('battery').textContent = batteryText(st);
 }
 
@@ -865,12 +878,16 @@ function showPairing() {
   });
 }
 
-function start() {
-  if (!device) {
-    showPairing();
+let editorStarted = false;
+
+function startEditor() {
+  $('pair').hidden = true;
+  $('editor').hidden = false;
+  if (editorStarted) {
+    loadCurrent().catch((err) => setMsg(err.message, true));
     return;
   }
-  $('editor').hidden = false;
+  editorStarted = true;
   if (LOCAL) {
     $('forget').hidden = true;
     bindWifi();
@@ -882,6 +899,41 @@ function start() {
   requestAnimationFrame(tick);
   loadCurrent().catch((err) => setMsg(err.message, true));
   setInterval(refreshStatus, 10000);
+}
+
+async function connectUsb() {
+  const link = new HairclipUsb();
+  link.onDisconnect = () => {
+    usb = null;
+    setMsg('Barrette débranchée.', true);
+    $('usbConnect').textContent = 'Modifier par câble USB';
+    if (!device) location.reload();
+  };
+  try {
+    await link.connect();
+  } catch (err) {
+    if (err.name !== 'NotFoundError') setMsg(err.message || 'Connexion USB impossible.', true);
+    $('usbErr').textContent = err.name === 'NotFoundError' ? '' : (err.message || 'Connexion USB impossible.');
+    return;
+  }
+  usb = link;
+  $('usbConnect').textContent = 'Connectée par USB';
+  setMsg('Barrette branchée en USB : tes changements passent par le câble.');
+  startEditor();
+}
+
+function start() {
+  if (!LOCAL && window.HairclipUsb && HairclipUsb.supported()) {
+    $('usbPair').hidden = false;
+    $('usbPairBtn').addEventListener('click', connectUsb);
+    $('usbLine').hidden = false;
+    $('usbConnect').addEventListener('click', () => { if (!usb) connectUsb(); });
+  }
+  if (!device) {
+    showPairing();
+    return;
+  }
+  startEditor();
 }
 
 start();

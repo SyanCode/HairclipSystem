@@ -1,0 +1,146 @@
+// Liaison USB avec la barrette (Web Serial : Chrome ou Edge sur ordinateur).
+// Une commande JSON par ligne ; la barrette répond par des lignes « @{...} ».
+'use strict';
+
+const USB_BLOCK = 16384; // taille des blocs confirmés par la barrette
+
+class HairclipUsb {
+  static supported() {
+    return Boolean(navigator.serial && navigator.serial.requestPort);
+  }
+
+  constructor() {
+    this.port = null;
+    this.reader = null;
+    this.writer = null;
+    this.buf = new Uint8Array(0);
+    this.pending = null;
+    this.queue = Promise.resolve(); // une commande à la fois
+    this.onDisconnect = () => {};
+  }
+
+  async connect() {
+    // 0x303a : identifiant USB d'Espressif (ESP32-S3).
+    this.port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    await this.port.open({ baudRate: 115200, bufferSize: 65536 });
+    this.reader = this.port.readable.getReader();
+    this.writer = this.port.writable.getWriter();
+    navigator.serial.addEventListener('disconnect', (e) => {
+      if (e.target === this.port) this.onDisconnect();
+    });
+    return this.status();
+  }
+
+  get connected() {
+    return Boolean(this.port && this.port.readable);
+  }
+
+  async fill(timeout) {
+    if (!this.pending) this.pending = this.reader.read();
+    const timer = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('La barrette ne répond pas en USB.')), timeout));
+    const { value, done } = await Promise.race([this.pending, timer]);
+    this.pending = null;
+    if (done) throw new Error('Barrette débranchée.');
+    const merged = new Uint8Array(this.buf.length + value.length);
+    merged.set(this.buf);
+    merged.set(value, this.buf.length);
+    this.buf = merged;
+  }
+
+  // Prochaine réponse de la barrette ; le reste de la ligne série est ignoré.
+  async readMessage(timeout = 10000) {
+    for (;;) {
+      const nl = this.buf.indexOf(10);
+      if (nl >= 0) {
+        const line = new TextDecoder().decode(this.buf.subarray(0, nl)).trim();
+        this.buf = this.buf.slice(nl + 1);
+        if (line.startsWith('@')) {
+          try {
+            return JSON.parse(line.slice(1));
+          } catch {
+            continue;
+          }
+        }
+        continue;
+      }
+      await this.fill(timeout);
+    }
+  }
+
+  async readBytes(n, onProgress) {
+    while (this.buf.length < n) {
+      await this.fill(10000);
+      if (onProgress) onProgress(Math.min(1, this.buf.length / n));
+    }
+    const out = this.buf.slice(0, n);
+    this.buf = this.buf.slice(n);
+    return out;
+  }
+
+  async expect(op, timeout) {
+    for (;;) {
+      const msg = await this.readMessage(timeout);
+      if (msg.ok === false) throw new Error(msg.error || 'Erreur de la barrette.');
+      if (msg.op === op) return msg;
+    }
+  }
+
+  send(obj) {
+    return this.writer.write(new TextEncoder().encode(`${JSON.stringify(obj)}\n`));
+  }
+
+  // Les commandes passent l'une après l'autre : deux réponses ne se mélangent jamais.
+  run(task) {
+    const next = this.queue.then(task, task);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  status() {
+    return this.run(async () => {
+      await this.send({ op: 'status' });
+      return this.expect('status');
+    });
+  }
+
+  getAsset(hash) {
+    return this.run(async () => {
+      await this.send({ op: 'get', hash });
+      const head = await this.expect('get');
+      const bytes = await this.readBytes(head.size);
+      return bytes.buffer;
+    });
+  }
+
+  putAsset(bytes, onProgress) {
+    return this.run(async () => {
+      await this.send({ op: 'asset', size: bytes.length });
+      await this.expect('ready');
+      let acked = 0;
+      for (let sent = 0; sent < bytes.length; sent += USB_BLOCK) {
+        await this.writer.write(bytes.subarray(sent, Math.min(bytes.length, sent + USB_BLOCK)));
+        // Attend l'accusé de ce bloc : la barrette écrit en flash au fur et à mesure.
+        while (acked < Math.min(bytes.length, sent + USB_BLOCK)) {
+          const msg = await this.readMessage(15000);
+          if (msg.ok === false) throw new Error(msg.error);
+          if (msg.op === 'ack') acked = msg.got;
+        }
+        if (onProgress) onProgress(acked / bytes.length);
+      }
+      return this.expect('asset', 15000);
+    });
+  }
+
+  putScene(scene) {
+    return this.run(async () => {
+      const body = new TextEncoder().encode(JSON.stringify(scene));
+      await this.send({ op: 'scene', size: body.length });
+      await this.expect('ready');
+      await this.writer.write(body);
+      return this.expect('scene', 15000);
+    });
+  }
+}
+
+window.HairclipUsb = HairclipUsb;

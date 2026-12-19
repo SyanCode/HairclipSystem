@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.5.0";
+static const char *FW_VERSION = "0.6.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -629,8 +629,6 @@ static void netTask(void *) {
 // être sur ce Wi-Fi protégé par mot de passe suffit.
 
 static WebServer web(80);
-// Les tâches réseau et mode direct ont chacune leur accès NVS (thread-safe côté NVS).
-static Preferences lprefs;
 static uint32_t lastStationSeen = 0;
 static const uint32_t AP_IDLE_MS = 3 * 60 * 1000;  // coupé après 3 min sans téléphone connecté
 
@@ -698,8 +696,8 @@ static void sendError(int code, const char *message) {
 
 static void addWifiState(JsonDocument &d);
 
-static void sendLocalStatus() {
-  JsonDocument d;
+static void buildLocalStatus(JsonDocument &d) {
+  Preferences lprefs;  // accès NVS propre à l'appel : plusieurs tâches passent ici
   d["local"] = true;
   d["id"] = deviceId;
   d["fw"] = FW_VERSION;
@@ -722,6 +720,11 @@ static void sendLocalStatus() {
   }
   if (f) f.close();
   d["scene"] = scene;
+}
+
+static void sendLocalStatus() {
+  JsonDocument d;
+  buildLocalStatus(d);
   sendJson(200, d);
 }
 
@@ -799,18 +802,20 @@ static void handleUploadDone() {
 }
 
 // Nouvelle scène : mêmes règles que le serveur (1 à 8 apparences, 48 images en tout).
-static void handleScene() {
+// Utilisée par le Wi-Fi direct et par l'USB. Renvoie un message d'erreur, vide si tout va bien.
+static String applySceneJson(const String &body) {
+  Preferences lprefs;
   JsonDocument doc;
-  if (deserializeJson(doc, web.arg("plain"))) return sendError(400, "JSON invalide.");
+  if (deserializeJson(doc, body)) return "JSON invalide.";
   JsonArray list = doc["slides"].as<JsonArray>();
-  if (list.isNull() || list.size() < 1 || list.size() > MAX_SLIDES) return sendError(400, "Entre 1 et 8 apparences.");
+  if (list.isNull() || list.size() < 1 || list.size() > MAX_SLIDES) return "Entre 1 et 8 apparences.";
   String hashes[MAX_SLIDES];
   int count = 0, total = 0;
   for (JsonObject sl : list) {
     if (sl["media"].isNull()) continue;
     String h = String(sl["media"]["hash"] | "");
     int frames = assetFrames(h);
-    if (!frames) return sendError(400, "Média inconnu : renvoie-le avant la scène.");
+    if (!frames) return "Média inconnu : renvoie-le avant la scène.";
     bool dup = false;
     for (int i = 0; i < count; i++) dup = dup || hashes[i] == h;
     if (!dup) {
@@ -818,7 +823,7 @@ static void handleScene() {
       total += frames;
     }
   }
-  if (total > MAX_FRAMES) return sendError(400, "Trop d'images au total pour la mémoire de la barrette.");
+  if (total > MAX_FRAMES) return "Trop d'images au total pour la mémoire de la barrette.";
 
   File f = LittleFS.open("/scene.json", "w");
   serializeJson(doc, f);
@@ -829,6 +834,12 @@ static void handleScene() {
   lprefs.end();
   removeUnusedAssets(hashes, count);
   reloadScene = true;
+  return "";
+}
+
+static void handleScene() {
+  String err = applySceneJson(web.arg("plain"));
+  if (err.length()) return sendError(400, err.c_str());
   sendLocalStatus();
 }
 
@@ -841,6 +852,7 @@ static void handleAssetGet(const String &hash) {
 }
 
 static void saveNetwork(const String &ssid, const String &pass) {
+  Preferences lprefs;  // accès NVS propre à l'appel : plusieurs tâches passent ici
   lprefs.begin("hc", false);
   int count = lprefs.getInt("ns", 0);
   String ss[MAX_NETWORKS], pp[MAX_NETWORKS];
@@ -864,6 +876,7 @@ static void saveNetwork(const String &ssid, const String &pass) {
 }
 
 static void forgetNetwork(const String &ssid) {
+  Preferences lprefs;  // accès NVS propre à l'appel : plusieurs tâches passent ici
   lprefs.begin("hc", false);
   int count = lprefs.getInt("ns", 0);
   int out = 0;
@@ -882,6 +895,7 @@ static void forgetNetwork(const String &ssid) {
 }
 
 static void addWifiState(JsonDocument &d) {
+  Preferences lprefs;  // accès NVS propre à l'appel : plusieurs tâches passent ici
   static const char *STATES[] = {"off", "connecting", "connected", "failed", "absent"};
   JsonObject w = d["wifi"].to<JsonObject>();
   bool connected = WiFi.status() == WL_CONNECTED;
@@ -948,6 +962,7 @@ static void handleWifiForget() {
 
 // « Plus tard » : l'appli ne repose plus la question.
 static void handleWifiSkip() {
+  Preferences lprefs;  // accès NVS propre à l'appel : plusieurs tâches passent ici
   lprefs.begin("hc", false);
   lprefs.putBool("asked", true);
   lprefs.end();
@@ -999,6 +1014,7 @@ static void startDirect() {
 }
 
 static void stopDirect() {
+  Preferences lprefs;  // accès NVS propre à l'appel : plusieurs tâches passent ici
   web.stop();
   MDNS.end();
   WiFi.softAPdisconnect(true);
@@ -1029,6 +1045,192 @@ static void localTask(void *) {
     } else {
       delay(50);
     }
+  }
+}
+
+// ---------------------------------------------------------------- USB
+//
+// Depuis un ordinateur (Chrome/Edge, Web Serial), le site parle à la barrette par le
+// câble USB. Une commande JSON par ligne ; chaque réponse est une ligne qui commence
+// par « @ ». Les octets d'un média suivent sa commande, par blocs de 16 Ko confirmés.
+
+static void usbReply(JsonDocument &d) {
+  Serial.print('@');
+  serializeJson(d, Serial);
+  Serial.print('\n');
+}
+
+static void usbError(const char *op, const String &message) {
+  JsonDocument d;
+  d["op"] = op;
+  d["ok"] = false;
+  d["error"] = message;
+  usbReply(d);
+}
+
+// Lit exactement n octets (ou échoue après 10 s sans données).
+static bool usbRead(uint8_t *buf, size_t n) {
+  size_t got = 0;
+  uint32_t last = millis();
+  while (got < n) {
+    int avail = Serial.available();
+    if (avail > 0) {
+      got += Serial.readBytes(buf + got, min((size_t)avail, n - got));
+      last = millis();
+    } else if (millis() - last > 10000) {
+      return false;
+    } else {
+      delay(1);
+    }
+  }
+  return true;
+}
+
+static void usbReceiveAsset(size_t size) {
+  size_t max = 12 + MAX_FRAMES * 2 + MAX_FRAMES * FRAME_BYTES;
+  if (size < 12 || size > max) return usbError("asset", "Taille de média invalide.");
+  cleanupBeforeUpload();
+  File out = LittleFS.open("/a/usb.tmp", "w");
+  if (!out) return usbError("asset", "Écriture impossible.");
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  mbedtls_sha256_starts_ret(&sha, 0);
+
+  JsonDocument ready;
+  ready["op"] = "ready";
+  usbReply(ready);
+
+  static uint8_t buf[4096];
+  size_t got = 0;
+  bool ok = true;
+  downloadPct = 0;
+  while (got < size) {
+    size_t n = min(sizeof(buf), size - got);
+    if (!usbRead(buf, n)) {
+      ok = false;
+      break;
+    }
+    if (out.write(buf, n) != n) ok = false;
+    mbedtls_sha256_update_ret(&sha, buf, n);
+    got += n;
+    downloadPct = (int)((uint64_t)got * 100 / size);
+    if (got % 16384 == 0 || got == size) {
+      JsonDocument ack;
+      ack["op"] = "ack";
+      ack["got"] = got;
+      usbReply(ack);
+    }
+    if (!ok) break;
+  }
+  out.close();
+  downloadPct = -1;
+  uint8_t digest[32];
+  mbedtls_sha256_finish_ret(&sha, digest);
+  mbedtls_sha256_free(&sha);
+  if (!ok) {
+    LittleFS.remove("/a/usb.tmp");
+    return usbError("asset", "Transfert USB interrompu ou mémoire pleine.");
+  }
+
+  File a = LittleFS.open("/a/usb.tmp", "r");
+  uint8_t head[12];
+  int n = 0, w = 0, h = 0;
+  if (a && a.read(head, 12) == 12 && memcmp(head, "HCF1", 4) == 0) {
+    w = head[4] | (head[5] << 8);
+    h = head[6] | (head[7] << 8);
+    n = head[8] | (head[9] << 8);
+  }
+  if (a) a.close();
+  if (w != SCREEN_W || h != SCREEN_H || n < 1 || n > MAX_FRAMES || size != 12 + (size_t)n * 2 + (size_t)n * FRAME_BYTES) {
+    LittleFS.remove("/a/usb.tmp");
+    return usbError("asset", "Format de média invalide.");
+  }
+  char hex[65];
+  for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+  String hash = hex;
+  if (LittleFS.exists(assetPath(hash))) LittleFS.remove("/a/usb.tmp");
+  else LittleFS.rename("/a/usb.tmp", assetPath(hash));
+  noteRecentUpload(hash);
+
+  JsonDocument d;
+  d["op"] = "asset";
+  d["ok"] = true;
+  d["hash"] = hash;
+  d["frames"] = n;
+  d["bytes"] = size;
+  usbReply(d);
+}
+
+static void usbHandle(const String &line) {
+  JsonDocument cmd;
+  if (deserializeJson(cmd, line)) return;  // bruit sur la ligne : ignoré
+  String op = String(cmd["op"] | "");
+
+  if (op == "status") {
+    JsonDocument d;
+    buildLocalStatus(d);
+    d["op"] = "status";
+    d["local"] = false;
+    d["usb"] = true;
+    return usbReply(d);
+  }
+  if (op == "get") {
+    String hash = String(cmd["hash"] | "");
+    File a = LittleFS.open(assetPath(hash), "r");
+    if (hash.length() != 64 || !a) return usbError("get", "Média introuvable.");
+    JsonDocument d;
+    d["op"] = "get";
+    d["ok"] = true;
+    d["size"] = a.size();
+    usbReply(d);
+    static uint8_t buf[4096];
+    for (size_t n; (n = a.read(buf, sizeof(buf))) > 0;) Serial.write(buf, n);
+    a.close();
+    return;
+  }
+  if (op == "asset") return usbReceiveAsset(cmd["size"] | 0);
+  if (op == "scene") {
+    size_t size = cmd["size"] | 0;
+    if (size == 0 || size > 16384) return usbError("scene", "Taille de scène invalide.");
+    JsonDocument ready;
+    ready["op"] = "ready";
+    usbReply(ready);
+    String body;
+    body.reserve(size);
+    static uint8_t buf[1024];
+    for (size_t got = 0; got < size;) {
+      size_t n = min(sizeof(buf), size - got);
+      if (!usbRead(buf, n)) return usbError("scene", "Transfert USB interrompu.");
+      body.concat((const char *)buf, n);
+      got += n;
+    }
+    String err = applySceneJson(body);
+    if (err.length()) return usbError("scene", err);
+    JsonDocument d;
+    buildLocalStatus(d);
+    d["op"] = "scene";
+    d["ok"] = true;
+    d["local"] = false;
+    d["usb"] = true;
+    return usbReply(d);
+  }
+  usbError("error", "Commande inconnue.");
+}
+
+static void usbTask(void *) {
+  String line;
+  for (;;) {
+    while (Serial.available() > 0) {
+      char c = Serial.read();
+      if (c == '\n') {
+        line.trim();
+        if (line.length()) usbHandle(line);
+        line = "";
+      } else if (line.length() < 2048) {
+        line += c;
+      }
+    }
+    delay(5);
   }
 }
 
@@ -1114,6 +1316,7 @@ void setup() {
   digitalWrite(PIN_POWER_ON, HIGH);
   pinMode(PIN_BTN_BOOT, INPUT_PULLUP);
   pinMode(PIN_BTN_KEY, INPUT_PULLUP);
+  Serial.setRxBufferSize(16384);
   Serial.begin(115200);
 
   // Réveil par IO14 : l'appui qui rallume ne doit pas changer d'apparence.
@@ -1170,6 +1373,7 @@ void setup() {
 
   xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(localTask, "local", 12288, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(usbTask, "usb", 8192, nullptr, 1, nullptr, 0);
 }
 
 // ---------------------------------------------------------------- affichage
