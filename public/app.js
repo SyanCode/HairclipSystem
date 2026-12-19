@@ -95,17 +95,38 @@ function uploadAsset(bytes, onProgress) {
 
 // ---------- état ----------
 
-const scene = {
-  bg: '#000000',
-  text: { show: true, content: 'ask me about my hair clip', color: '#ffffff', size: 2, speed: 60, position: 'center' },
-  brightness: 80,
-  flip: false,
-  stayOnline: true,
-};
+const MAX_SLIDES = 8;
 
-// media.source : images d'origine ; media.frames : images prêtes à 320×170.
-let media = null; // { kind, name, source: [{canvas, delay}], frames: [canvas], delays: [], hash, dirty, video }
+// Réglages communs à toutes les apparences.
+const settings = { brightness: 80, flip: false, stayOnline: true, autoSwitch: 0 };
+
+function newSlide(text = '') {
+  return {
+    bg: '#000000',
+    text: { show: true, content: text, color: '#ffffff', size: 2, speed: 60, position: 'center' },
+    // media.source : images d'origine ; media.frames : images prêtes à 320×170.
+    media: null, // { kind, name, source: [{canvas, delay}], frames: [canvas], delays: [], hash, dirty, video }
+  };
+}
+
+let slides = [newSlide('ask me about my hair clip')];
+let current = 0;
+const cur = () => slides[current];
 let lastStatus = null;
+
+// Nombre d'images utilisées par les autres apparences (la barrette en garde 48 en tout).
+function framesUsed(exceptIndex = -1) {
+  const seen = new Set();
+  let total = 0;
+  slides.forEach((sl, i) => {
+    if (i === exceptIndex || !sl.media || !sl.media.frames) return;
+    const key = sl.media.dirty || !sl.media.hash ? `local${i}` : sl.media.hash;
+    if (seen.has(key)) return;
+    seen.add(key);
+    total += sl.media.frames.length;
+  });
+  return total;
+}
 
 // ---------- conversion des médias ----------
 
@@ -116,13 +137,13 @@ function makeCanvas(w, h) {
   return c;
 }
 
-// Garde au plus MAX_FRAMES images, en regroupant les durées.
-function limitFrames(list) {
-  if (list.length <= MAX_FRAMES) return list;
+// Garde au plus `max` images, en regroupant les durées.
+function limitFrames(list, max) {
+  if (list.length <= max) return list;
   const out = [];
-  for (let i = 0; i < MAX_FRAMES; i++) {
-    const from = Math.floor((i * list.length) / MAX_FRAMES);
-    const to = Math.floor(((i + 1) * list.length) / MAX_FRAMES);
+  for (let i = 0; i < max; i++) {
+    const from = Math.floor((i * list.length) / max);
+    const to = Math.floor(((i + 1) * list.length) / max);
     let delay = 0;
     for (let j = from; j < to; j++) delay += list[j].delay;
     out.push({ ...list[from], delay });
@@ -151,9 +172,9 @@ async function loadImage(file) {
   }
 }
 
-async function loadGif(file) {
+async function loadGif(file, max) {
   const gif = decodeGif(await file.arrayBuffer());
-  const picked = limitFrames(gif.frames);
+  const picked = limitFrames(gif.frames, max);
   return picked.map((f) => {
     const c = makeCanvas(gif.width, gif.height);
     c.getContext('2d').putImageData(new ImageData(f.pixels, gif.width, gif.height), 0, 0);
@@ -183,13 +204,13 @@ async function openVideo(file) {
   return video;
 }
 
-async function extractVideo(video, start, length) {
-  const fps = Math.min(12, MAX_FRAMES / length);
-  const count = Math.max(1, Math.round(length * fps));
-  const delay = Math.round(1000 / fps);
+async function extractVideo(video, start, length, max) {
+  const fps = Math.min(12, max / length);
+  const count = Math.max(1, Math.min(max, Math.round(length * fps)));
+  const delay = Math.round((length * 1000) / count);
   const frames = [];
   for (let i = 0; i < count; i++) {
-    const t = Math.min(video.duration - 0.05, start + i / fps);
+    const t = Math.min(video.duration - 0.05, start + (i * length) / count);
     video.currentTime = Math.max(0, t);
     await once(video, 'seeked');
     frames.push({ canvas: shrink(video, video.videoWidth, video.videoHeight), delay });
@@ -220,8 +241,10 @@ function currentFit() {
 }
 
 function renderMediaFrames() {
+  const media = cur().media;
   if (!media || media.kind === 'remote') return;
-  media.frames = media.source.map((f) => fitFrame(f.canvas, currentFit(), scene.bg));
+  media.fit = currentFit();
+  media.frames = media.source.map((f) => fitFrame(f.canvas, media.fit, cur().bg));
   media.delays = media.source.map((f) => f.delay);
   media.dirty = true;
   resetPlayback();
@@ -306,7 +329,9 @@ function resetPlayback() {
 }
 
 function draw(dt) {
-  ctx.fillStyle = scene.bg;
+  const slide = cur();
+  const media = slide.media;
+  ctx.fillStyle = slide.bg;
   ctx.fillRect(0, 0, W, H);
 
   const frames = media && media.frames;
@@ -321,7 +346,7 @@ function draw(dt) {
     ctx.drawImage(frames[frameIndex % frames.length], 0, 0);
   }
 
-  const t = scene.text;
+  const t = slide.text;
   const content = toAscii(t.content);
   if (!t.show || !content) return;
   ctx.font = `bold ${FONT_PX[t.size]}px Helvetica, Arial, sans-serif`;
@@ -365,53 +390,107 @@ function setRadio(name, value) {
 }
 
 function fillForm() {
-  $('bg').value = scene.bg;
-  $('textShow').checked = scene.text.show;
-  $('textContent').value = scene.text.content;
-  $('textColor').value = scene.text.color;
-  setRadio('size', String(scene.text.size));
-  setRadio('pos', scene.text.position);
-  $('speed').value = scene.text.speed;
-  $('brightness').value = scene.brightness;
-  $('flip').checked = scene.flip;
-  $('stayOnline').checked = scene.stayOnline;
+  const sl = cur();
+  $('bg').value = sl.bg;
+  $('textShow').checked = sl.text.show;
+  $('textContent').value = sl.text.content;
+  $('textColor').value = sl.text.color;
+  setRadio('size', String(sl.text.size));
+  setRadio('pos', sl.text.position);
+  setRadio('fit', sl.media && sl.media.fit ? sl.media.fit : 'cover');
+  $('speed').value = sl.text.speed;
+  $('brightness').value = settings.brightness;
+  $('flip').checked = settings.flip;
+  $('stayOnline').checked = settings.stayOnline;
+  $('autoSwitch').value = String(settings.autoSwitch);
+  if (![...$('autoSwitch').options].some((o) => o.value === String(settings.autoSwitch))) $('autoSwitch').value = '0';
   updateOutputs();
 }
 
 function updateOutputs() {
-  $('speedOut').textContent = scene.text.speed === 0 ? 'fixe' : `${scene.text.speed} px/s`;
-  $('brightnessOut').textContent = `${scene.brightness} %`;
+  $('speedOut').textContent = cur().text.speed === 0 ? 'fixe' : `${cur().text.speed} px/s`;
+  $('brightnessOut').textContent = `${settings.brightness} %`;
+}
+
+function renderTabs() {
+  const bar = $('slideTabs');
+  bar.textContent = '';
+  slides.forEach((_, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'slide-tab';
+    b.textContent = String(i + 1);
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', String(i === current));
+    b.setAttribute('aria-label', `Apparence ${i + 1}`);
+    b.addEventListener('click', () => selectSlide(i));
+    bar.appendChild(b);
+  });
+  $('addSlide').hidden = slides.length >= MAX_SLIDES;
+  $('removeSlide').hidden = slides.length <= 1;
+}
+
+function selectSlide(i) {
+  current = i;
+  resetPlayback();
+  renderTabs();
+  fillForm();
+  updateMediaUi();
 }
 
 function updateMediaUi() {
+  const media = cur().media;
   $('clearMedia').hidden = !media;
   $('fitRow').hidden = !media || media.kind === 'remote';
   $('videoRow').hidden = !media || media.kind !== 'video';
+  if (media && media.kind === 'video') {
+    $('vStart').max = Math.max(0, media.video.duration - 1).toFixed(1);
+    $('vStart').value = media.start;
+    $('vLen').value = media.length;
+    $('vStartOut').textContent = `${Number(media.start).toFixed(1)} s`;
+    $('vLenOut').textContent = `${media.length} s`;
+  }
   let info = '';
   if (media) {
     const n = media.frames ? media.frames.length : 0;
     const kb = Math.round((12 + n * (2 + W * H * 2)) / 1024);
-    const label = { image: 'Photo', gif: 'GIF', video: 'Vidéo', remote: 'Média actuel de la barrette' }[media.kind];
+    const label = { image: 'Photo', gif: 'GIF', video: 'Vidéo', remote: 'Média enregistré sur la barrette' }[media.kind];
     info = `${label}${media.name ? ` · ${media.name}` : ''} · ${n} image${n > 1 ? 's' : ''} · ${kb} Ko`;
   }
   $('mediaInfo').textContent = info;
+  const used = framesUsed();
+  $('budget').textContent = slides.length > 1 || used > 1
+    ? `Mémoire de la barrette : ${used}/${MAX_FRAMES} images utilisées par toutes les apparences.`
+    : '';
 }
 
 function bindForm() {
   const on = (id, event, fn) => $(id).addEventListener(event, fn);
 
-  on('bg', 'input', (e) => { scene.bg = e.target.value; renderMediaFrames(); });
-  on('textShow', 'change', (e) => { scene.text.show = e.target.checked; });
-  on('textContent', 'input', (e) => { scene.text.content = e.target.value; textX = W; });
-  on('textColor', 'input', (e) => { scene.text.color = e.target.value; });
-  on('speed', 'input', (e) => { scene.text.speed = Number(e.target.value); updateOutputs(); });
-  on('brightness', 'input', (e) => { scene.brightness = Number(e.target.value); updateOutputs(); });
-  on('flip', 'change', (e) => { scene.flip = e.target.checked; });
-  on('stayOnline', 'change', (e) => { scene.stayOnline = e.target.checked; });
+  on('bg', 'input', (e) => { cur().bg = e.target.value; renderMediaFrames(); });
+  on('textShow', 'change', (e) => { cur().text.show = e.target.checked; });
+  on('textContent', 'input', (e) => { cur().text.content = e.target.value; textX = W; });
+  on('textColor', 'input', (e) => { cur().text.color = e.target.value; });
+  on('speed', 'input', (e) => { cur().text.speed = Number(e.target.value); updateOutputs(); });
+  on('brightness', 'input', (e) => { settings.brightness = Number(e.target.value); updateOutputs(); });
+  on('flip', 'change', (e) => { settings.flip = e.target.checked; });
+  on('stayOnline', 'change', (e) => { settings.stayOnline = e.target.checked; });
+  on('autoSwitch', 'change', (e) => { settings.autoSwitch = Number(e.target.value); });
+  on('addSlide', 'click', () => {
+    if (slides.length >= MAX_SLIDES) return;
+    slides.push(newSlide());
+    selectSlide(slides.length - 1);
+    $('textContent').focus();
+  });
+  on('removeSlide', 'click', () => {
+    if (slides.length <= 1) return;
+    slides.splice(current, 1);
+    selectSlide(Math.min(current, slides.length - 1));
+  });
   document.querySelectorAll('input[name="size"]').forEach((el) =>
-    el.addEventListener('change', () => { scene.text.size = Number(el.value); textX = W; }));
+    el.addEventListener('change', () => { cur().text.size = Number(el.value); textX = W; }));
   document.querySelectorAll('input[name="pos"]').forEach((el) =>
-    el.addEventListener('change', () => { scene.text.position = el.value; }));
+    el.addEventListener('change', () => { cur().text.position = el.value; }));
   document.querySelectorAll('input[name="fit"]').forEach((el) =>
     el.addEventListener('change', renderMediaFrames));
 
@@ -419,25 +498,29 @@ function bindForm() {
     const file = e.target.files[0];
     e.target.value = '';
     if (!file) return;
+    const slide = cur();
+    const max = MAX_FRAMES - framesUsed(current);
+    if (max < 1) {
+      setMsg(`Plus de place : les autres apparences utilisent déjà ${MAX_FRAMES} images. Retire une animation.`, true);
+      return;
+    }
     setMsg('Lecture du fichier…');
     try {
       if (file.type === 'image/gif') {
-        media = { kind: 'gif', name: file.name, source: await loadGif(file) };
+        slide.media = { kind: 'gif', name: file.name, source: await loadGif(file, max) };
       } else if (file.type.startsWith('image/')) {
-        media = { kind: 'image', name: file.name, source: await loadImage(file) };
+        slide.media = { kind: 'image', name: file.name, source: await loadImage(file) };
       } else if (file.type.startsWith('video/')) {
         const video = await openVideo(file);
-        const len = Math.min(3, Math.max(1, Math.floor(video.duration * 2) / 2 || 1));
-        $('vStart').max = Math.max(0, video.duration - 1).toFixed(1);
-        $('vStart').value = 0;
-        $('vLen').value = len;
-        media = { kind: 'video', name: file.name, video, source: [] };
-        await reextractVideo();
+        const length = Math.min(3, Math.max(1, Math.floor(video.duration * 2) / 2 || 1));
+        slide.media = { kind: 'video', name: file.name, video, start: 0, length, source: [] };
+        await reextractVideo(slide);
       } else {
         throw new Error('Format non pris en charge.');
       }
       renderMediaFrames();
-      setMsg('');
+      const n = slide.media.frames.length;
+      setMsg(max < 48 && n >= max ? `Animation réduite à ${n} images pour tenir avec les autres apparences.` : '');
     } catch (err) {
       setMsg(err.message || 'Impossible de lire ce fichier.', true);
     }
@@ -445,7 +528,7 @@ function bindForm() {
   });
 
   on('clearMedia', 'click', () => {
-    media = null;
+    cur().media = null;
     resetPlayback();
     updateMediaUi();
   });
@@ -455,10 +538,16 @@ function bindForm() {
     $('vStartOut').textContent = `${Number($('vStart').value).toFixed(1)} s`;
     $('vLenOut').textContent = `${$('vLen').value} s`;
     clearTimeout(videoTimer);
+    const slide = cur();
+    if (!slide.media || slide.media.kind !== 'video') return;
+    slide.media.start = Number($('vStart').value);
+    slide.media.length = Number($('vLen').value);
     videoTimer = setTimeout(async () => {
-      await reextractVideo();
-      renderMediaFrames();
-      updateMediaUi();
+      await reextractVideo(slide);
+      if (slide === cur()) {
+        renderMediaFrames();
+        updateMediaUi();
+      }
     }, 350);
   };
   on('vStart', 'input', onVideoRange);
@@ -472,13 +561,12 @@ function bindForm() {
   });
 }
 
-async function reextractVideo() {
-  if (!media || media.kind !== 'video') return;
-  const start = Number($('vStart').value);
-  const len = Math.min(Number($('vLen').value), Math.max(0.5, media.video.duration - start));
-  $('vStartOut').textContent = `${start.toFixed(1)} s`;
-  $('vLenOut').textContent = `${$('vLen').value} s`;
-  media.source = await extractVideo(media.video, start, len);
+async function reextractVideo(slide) {
+  const m = slide.media;
+  const index = slides.indexOf(slide);
+  const max = Math.max(1, MAX_FRAMES - framesUsed(index));
+  const len = Math.min(m.length, Math.max(0.5, m.video.duration - m.start));
+  m.source = await extractVideo(m.video, m.start, len, max);
 }
 
 // ---------- envoi ----------
@@ -488,22 +576,29 @@ async function send() {
   button.disabled = true;
   $('progress').hidden = true;
   try {
-    let mediaRef = null;
-    if (media) {
-      if (media.dirty || !media.hash) {
-        setMsg('Conversion pour l’écran…');
-        await new Promise((r) => setTimeout(r, 30)); // laisse le message s'afficher
-        const bytes = encodeHcf(media.frames, media.delays);
-        $('progress').hidden = false;
-        setMsg(`Envoi du média (${(bytes.length / 1e6).toFixed(1)} Mo)…`);
-        const res = await uploadAsset(bytes, (p) => { $('progressBar').style.width = `${Math.round(p * 100)}%`; });
-        media.hash = res.hash;
-        media.dirty = false;
-      }
-      mediaRef = { hash: media.hash };
+    if (framesUsed() > MAX_FRAMES) throw new Error(`Trop d'images au total (${framesUsed()}/${MAX_FRAMES}). Raccourcis une vidéo ou retire une animation.`);
+    const toUpload = slides.filter((sl) => sl.media && (sl.media.dirty || !sl.media.hash));
+    for (let i = 0; i < toUpload.length; i++) {
+      const media = toUpload[i].media;
+      const label = toUpload.length > 1 ? ` ${i + 1}/${toUpload.length}` : '';
+      setMsg(`Conversion pour l’écran${label}…`);
+      await new Promise((r) => setTimeout(r, 30)); // laisse le message s'afficher
+      const bytes = encodeHcf(media.frames, media.delays);
+      $('progress').hidden = false;
+      setMsg(`Envoi du média${label} (${(bytes.length / 1e6).toFixed(1)} Mo)…`);
+      const res = await uploadAsset(bytes, (p) => { $('progressBar').style.width = `${Math.round(p * 100)}%`; });
+      media.hash = res.hash;
+      media.dirty = false;
     }
     setMsg('Envoi…');
-    const payload = { ...scene, text: { ...scene.text, content: toAscii(scene.text.content) }, media: mediaRef };
+    const payload = {
+      ...settings,
+      slides: slides.map((sl) => ({
+        bg: sl.bg,
+        text: { ...sl.text, content: toAscii(sl.text.content) },
+        media: sl.media ? { hash: sl.media.hash } : null,
+      })),
+    };
     const status = await api('PUT', 'scene', payload);
     showStatus(status);
     await waitForSync(status.version);
@@ -587,15 +682,27 @@ async function loadCurrent() {
   }
   showStatus(st);
   const s = st.scene;
-  Object.assign(scene, { bg: s.bg, brightness: s.brightness, flip: s.flip, stayOnline: s.stayOnline });
-  Object.assign(scene.text, s.text);
+  Object.assign(settings, {
+    brightness: s.brightness,
+    flip: s.flip,
+    stayOnline: s.stayOnline,
+    autoSwitch: s.autoSwitch || 0,
+  });
+  slides = s.slides.map((sl) => ({ bg: sl.bg, text: { ...sl.text }, media: null }));
+  current = 0;
+  renderTabs();
   fillForm();
-  if (s.media) {
-    $('mediaInfo').textContent = 'Chargement du média actuel…';
-    const decoded = decodeHcf(await api('GET', `asset/${s.media.hash}`));
-    media = { kind: 'remote', frames: decoded.frames, delays: decoded.delays, hash: s.media.hash, dirty: false };
-    resetPlayback();
+  // Relit les médias déjà sur la barrette pour les montrer dans l'aperçu.
+  const cache = new Map();
+  for (let i = 0; i < s.slides.length; i++) {
+    const m = s.slides[i].media;
+    if (!m) continue;
+    $('mediaInfo').textContent = 'Chargement des médias de la barrette…';
+    if (!cache.has(m.hash)) cache.set(m.hash, decodeHcf(await api('GET', `asset/${m.hash}`)));
+    const decoded = cache.get(m.hash);
+    slides[i].media = { kind: 'remote', frames: decoded.frames, delays: decoded.delays, hash: m.hash, dirty: false };
   }
+  resetPlayback();
   updateMediaUi();
 }
 
@@ -619,6 +726,7 @@ function start() {
     return;
   }
   $('editor').hidden = false;
+  renderTabs();
   fillForm();
   bindForm();
   updateMediaUi();

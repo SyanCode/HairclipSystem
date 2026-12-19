@@ -2,7 +2,7 @@
 //
 // Cœur 1 (loop) : affichage. Cœur 0 (netTask) : Wi-Fi, synchronisation avec le
 // serveur, téléchargement des médias. Les deux se parlent par des fichiers
-// LittleFS (/scene.json, /asset.bin) et quelques drapeaux.
+// LittleFS (/scene.json, /a/<hash>.bin) et quelques drapeaux.
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -15,12 +15,14 @@
 #include <ArduinoJson.h>
 #include <TFT_eSPI.h>
 #include "qrcode.h"  // générateur QR fourni par ESP-IDF
+#include "driver/rtc_io.h"
+#include "driver/gpio.h"
 
 #ifndef HC_SERVER
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.1.0";
+static const char *FW_VERSION = "0.2.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -34,6 +36,7 @@ static const int SCREEN_H = 170;
 static const size_t FRAME_BYTES = SCREEN_W * SCREEN_H * 2;
 static const int MAX_FRAMES = 48;
 static const int MAX_NETWORKS = 3;
+static const int MAX_SLIDES = 8;
 
 // ---------------------------------------------------------------- état partagé
 
@@ -52,23 +55,32 @@ volatile int downloadPct = -1;         // -1 : pas de téléchargement en cours
 volatile bool wifiOnline = false;
 volatile uint32_t lastServerOk = 0;
 
-struct Scene {
+struct Slide {
   uint16_t bg = TFT_BLACK;
   bool textShow = true;
-  String text = "ask me about my hair clip";
+  String text;
   uint16_t textColor = TFT_WHITE;
   int textSize = 2;
   int speed = 60;
-  String position = "center";
+  int textY = 85;
+  String hash;
+  uint8_t *frames = nullptr;  // images en PSRAM, déjà dans l'ordre d'octets du sprite
+  int frameCount = 0;
+  uint16_t delays[MAX_FRAMES];
+};
+
+struct Settings {
   int brightness = 80;
   bool flip = false;
   bool stayOnline = true;
+  int autoSwitch = 0;  // secondes entre deux apparences, 0 = au bouton
 };
 
-Scene scene;
-uint8_t *frames = nullptr;  // images en PSRAM, déjà dans l'ordre d'octets du sprite
-uint16_t delays[MAX_FRAMES];
-int frameCount = 0;
+Slide slides[MAX_SLIDES];
+int slideCount = 0;
+Settings settings;
+// Gardé pendant la veille profonde : on rallume sur la même apparence.
+RTC_DATA_ATTR int currentSlide = 0;
 
 // ---------------------------------------------------------------- utilitaires
 
@@ -194,55 +206,97 @@ static void screenPortal() {
 
 // ---------------------------------------------------------------- scène et médias
 
+static String assetPath(const String &hash) { return "/a/" + hash + ".bin"; }
+
+// Charge les images d'un média en PSRAM. Renvoie false si la mémoire manque.
+static bool loadAsset(Slide &sl) {
+  File a = LittleFS.open(assetPath(sl.hash), "r");
+  if (!a) return false;
+  uint8_t head[12];
+  bool ok = false;
+  if (a.read(head, 12) == 12 && memcmp(head, "HCF1", 4) == 0) {
+    int n = head[8] | (head[9] << 8);
+    if (n >= 1 && n <= MAX_FRAMES && a.read((uint8_t *)sl.delays, n * 2) == (size_t)n * 2) {
+      sl.frames = (uint8_t *)ps_malloc(n * FRAME_BYTES);
+      if (sl.frames && a.read(sl.frames, n * FRAME_BYTES) == n * FRAME_BYTES) {
+        sl.frameCount = n;
+        ok = true;
+      } else if (sl.frames) {
+        free(sl.frames);
+        sl.frames = nullptr;
+      }
+    }
+  }
+  a.close();
+  return ok;
+}
+
+static void freeSlides() {
+  for (int i = 0; i < MAX_SLIDES; i++) {
+    if (slides[i].frames) free(slides[i].frames);
+    slides[i] = Slide();
+  }
+  slideCount = 0;
+}
+
 static void loadScene() {
-  Scene s;
+  freeSlides();
+  settings = Settings();
   File f = LittleFS.open("/scene.json", "r");
-  String hash;
   if (f) {
     JsonDocument doc;
     if (!deserializeJson(doc, f)) {
-      s.bg = hexTo565(doc["bg"] | "#000000", TFT_BLACK);
-      JsonObject t = doc["text"];
-      s.textShow = t["show"] | true;
-      s.text = asciiOnly(String(t["content"] | ""));
-      s.textColor = hexTo565(t["color"] | "#ffffff", TFT_WHITE);
-      s.textSize = constrain((int)(t["size"] | 2), 1, 3);
-      s.speed = constrain((int)(t["speed"] | 60), 0, 240);
-      s.position = String(t["position"] | "center");
-      s.brightness = doc["brightness"] | 80;
-      s.flip = doc["flip"] | false;
-      s.stayOnline = doc["stayOnline"] | true;
-      if (!doc["media"].isNull()) hash = String(doc["media"]["hash"] | "");
-    }
-    f.close();
-  }
-  scene = s;
-
-  if (frames) {
-    free(frames);
-    frames = nullptr;
-  }
-  frameCount = 0;
-  if (hash.length() && LittleFS.exists("/asset.bin")) {
-    File a = LittleFS.open("/asset.bin", "r");
-    uint8_t head[12];
-    if (a && a.read(head, 12) == 12 && memcmp(head, "HCF1", 4) == 0) {
-      int n = head[8] | (head[9] << 8);
-      if (n >= 1 && n <= MAX_FRAMES && a.read((uint8_t *)delays, n * 2) == (size_t)n * 2) {
-        frames = (uint8_t *)ps_malloc(n * FRAME_BYTES);
-        if (frames && a.read(frames, n * FRAME_BYTES) == n * FRAME_BYTES) {
-          frameCount = n;
-        } else if (frames) {
-          free(frames);
-          frames = nullptr;
+      settings.brightness = doc["brightness"] | 80;
+      settings.flip = doc["flip"] | false;
+      settings.stayOnline = doc["stayOnline"] | true;
+      settings.autoSwitch = doc["autoSwitch"] | 0;
+      for (JsonObject js : doc["slides"].as<JsonArray>()) {
+        if (slideCount >= MAX_SLIDES) break;
+        Slide &sl = slides[slideCount++];
+        sl.bg = hexTo565(js["bg"] | "#000000", TFT_BLACK);
+        JsonObject t = js["text"];
+        sl.textShow = t["show"] | true;
+        sl.text = asciiOnly(String(t["content"] | ""));
+        sl.textColor = hexTo565(t["color"] | "#ffffff", TFT_WHITE);
+        sl.textSize = constrain((int)(t["size"] | 2), 1, 3);
+        sl.speed = constrain((int)(t["speed"] | 60), 0, 240);
+        String pos = String(t["position"] | "center");
+        sl.textY = pos == "top" ? 30 : pos == "bottom" ? 140 : 85;
+        if (!js["media"].isNull()) sl.hash = String(js["media"]["hash"] | "");
+        // Deux apparences peuvent partager le même média : on ne le charge qu'une fois.
+        if (sl.hash.length()) {
+          bool shared = false;
+          for (int k = 0; k < slideCount - 1; k++) {
+            if (slides[k].hash == sl.hash && slides[k].frames) {
+              sl.frames = nullptr;
+              sl.frameCount = slides[k].frameCount;
+              memcpy(sl.delays, slides[k].delays, sizeof(sl.delays));
+              shared = true;
+              break;
+            }
+          }
+          if (!shared) loadAsset(sl);
         }
       }
     }
-    if (a) a.close();
+    f.close();
   }
+  if (slideCount == 0) {
+    slideCount = 1;
+    slides[0].text = "ask me about my hair clip";
+  }
+  if (currentSlide >= slideCount) currentSlide = 0;
+  tft.setRotation(settings.flip ? 3 : 1);
+  setBrightness(settings.brightness);
+}
 
-  tft.setRotation(scene.flip ? 3 : 1);
-  setBrightness(scene.brightness);
+// Images d'une apparence (une apparence peut réutiliser le média d'une autre).
+static uint8_t *framesOf(int i) {
+  if (slides[i].frames) return slides[i].frames;
+  for (int k = 0; k < slideCount; k++) {
+    if (k != i && slides[k].hash == slides[i].hash && slides[k].frames) return slides[k].frames;
+  }
+  return nullptr;
 }
 
 // ---------------------------------------------------------------- réseau
@@ -288,7 +342,7 @@ static String telemetry(uint32_t version) {
          "&rssi=" + String(WiFi.RSSI());
 }
 
-// Télécharge le média dans /asset.tmp puis remplace /asset.bin.
+// Télécharge un média dans /a/<hash>.tmp puis le renomme en .bin.
 static bool downloadAsset(WiFiClientSecure &client, const String &hash) {
   HTTPClient http;
   http.setTimeout(20000);
@@ -300,10 +354,12 @@ static bool downloadAsset(WiFiClientSecure &client, const String &hash) {
     http.end();
     return false;
   }
-  // Pas assez de place pour garder l'ancien média pendant le téléchargement.
-  if (LittleFS.totalBytes() - LittleFS.usedBytes() < (size_t)total + 65536) LittleFS.remove("/asset.bin");
-
-  File out = LittleFS.open("/asset.tmp", "w");
+  if (LittleFS.totalBytes() - LittleFS.usedBytes() < (size_t)total + 65536) {
+    http.end();
+    return false;
+  }
+  String tmp = "/a/" + hash + ".tmp";
+  File out = LittleFS.open(tmp, "w");
   if (!out) {
     http.end();
     return false;
@@ -330,11 +386,30 @@ static bool downloadAsset(WiFiClientSecure &client, const String &hash) {
   http.end();
   downloadPct = -1;
   if (got != total) {
-    LittleFS.remove("/asset.tmp");
+    LittleFS.remove(tmp);
     return false;
   }
-  LittleFS.remove("/asset.bin");
-  return LittleFS.rename("/asset.tmp", "/asset.bin");
+  return LittleFS.rename(tmp, assetPath(hash));
+}
+
+// Supprime les médias qui ne servent plus à aucune apparence.
+static void removeUnusedAssets(const String *keep, int keepCount) {
+  String doomed[24];
+  int n = 0;
+  File dir = LittleFS.open("/a");
+  if (!dir) return;
+  for (File f = dir.openNextFile(); f && n < 24; f = dir.openNextFile()) {
+    String name = f.name();
+    if (name.lastIndexOf('/') >= 0) name = name.substring(name.lastIndexOf('/') + 1);
+    bool used = false;
+    for (int i = 0; i < keepCount; i++) {
+      if (name == keep[i] + ".bin") used = true;
+    }
+    if (!used) doomed[n++] = "/a/" + name;
+    f.close();
+  }
+  dir.close();
+  for (int i = 0; i < n; i++) LittleFS.remove(doomed[i]);
 }
 
 // Applique la réponse du serveur ({ v, scene }). Renvoie la version appliquée.
@@ -345,22 +420,27 @@ static uint32_t applyPayload(WiFiClientSecure &client, const String &body, uint3
   if (v == 0 || v == current) return current;
 
   JsonObject s = doc["scene"];
-  String hash = s["media"].isNull() ? "" : String(s["media"]["hash"] | "");
-  prefs.begin("hc", false);
-  String have = prefs.getString("hash", "");
-  prefs.end();
+  String hashes[MAX_SLIDES];
+  int count = 0;
+  for (JsonObject sl : s["slides"].as<JsonArray>()) {
+    if (sl["media"].isNull() || count >= MAX_SLIDES) continue;
+    String h = String(sl["media"]["hash"] | "");
+    bool dup = false;
+    for (int i = 0; i < count; i++) dup = dup || hashes[i] == h;
+    if (h.length() == 64 && !dup) hashes[count++] = h;
+  }
 
-  if (hash.length() && (hash != have || !LittleFS.exists("/asset.bin"))) {
-    if (!downloadAsset(client, hash)) return current;  // on réessaiera au prochain tour
-  } else if (!hash.length()) {
-    LittleFS.remove("/asset.bin");
+  // On libère d'abord la place prise par les anciens médias, puis on télécharge.
+  removeUnusedAssets(hashes, count);
+  for (int i = 0; i < count; i++) {
+    if (LittleFS.exists(assetPath(hashes[i]))) continue;
+    if (!downloadAsset(client, hashes[i])) return current;  // on réessaiera au prochain tour
   }
 
   File f = LittleFS.open("/scene.json", "w");
   serializeJson(s, f);
   f.close();
   prefs.begin("hc", false);
-  prefs.putString("hash", hash);
   prefs.putUInt("v", v);
   prefs.end();
   reloadScene = true;
@@ -422,7 +502,7 @@ static void netTask(void *) {
       lastServerOk = millis();
       version = applyPayload(client, body, version);
       // Mode économie : on coupe le Wi-Fi une fois à jour, jusqu'au prochain appui.
-      if (!scene.stayOnline && !reloadScene) {
+      if (!settings.stayOnline && !reloadScene) {
         WiFi.disconnect(true);
         WiFi.mode(WIFI_OFF);
         wifiOnline = false;
@@ -584,14 +664,65 @@ static int readButton(Button &b) {
   return 0;
 }
 
+// ---------------------------------------------------------------- extinction
+
+// Veille profonde : écran, rétroéclairage et Wi-Fi coupés. Un appui sur IO14
+// rallume la carte (elle redémarre et reprend la dernière apparence).
+static void powerOff() {
+  tft.setRotation(settings.flip ? 3 : 1);
+  tft.fillScreen(TFT_BLACK);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.setFreeFont(&FreeSansBold12pt7b);
+  tft.drawString("Extinction", SCREEN_W / 2, 70);
+  tft.setTextFont(2);
+  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+  tft.drawString("Appuie sur IO14 pour rallumer", SCREEN_W / 2, 110);
+  delay(1500);
+  // Le bouton encore enfoncé réveillerait la carte tout de suite.
+  while (digitalRead(PIN_BTN_KEY) == LOW) delay(10);
+  delay(100);
+
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  ledcWrite(0, 0);
+  tft.writecommand(0x28);  // affichage coupé
+  tft.writecommand(0x10);  // contrôleur en veille
+  delay(120);
+
+  pinMode(PIN_BL, OUTPUT);
+  digitalWrite(PIN_BL, LOW);
+  digitalWrite(PIN_POWER_ON, LOW);
+  gpio_hold_en((gpio_num_t)PIN_BL);
+  gpio_hold_en((gpio_num_t)PIN_POWER_ON);
+  gpio_deep_sleep_hold_en();
+
+  rtc_gpio_pullup_en((gpio_num_t)PIN_BTN_KEY);
+  rtc_gpio_pulldown_dis((gpio_num_t)PIN_BTN_KEY);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_BTN_KEY, 0);
+  esp_deep_sleep_start();
+}
+
 // ---------------------------------------------------------------- démarrage
 
 void setup() {
+  // Relâche les broches maintenues pendant la veille.
+  gpio_hold_dis((gpio_num_t)PIN_BL);
+  gpio_hold_dis((gpio_num_t)PIN_POWER_ON);
+  gpio_deep_sleep_hold_dis();
+
   pinMode(PIN_POWER_ON, OUTPUT);
   digitalWrite(PIN_POWER_ON, HIGH);
   pinMode(PIN_BTN_BOOT, INPUT_PULLUP);
   pinMode(PIN_BTN_KEY, INPUT_PULLUP);
   Serial.begin(115200);
+
+  // Réveil par IO14 : l'appui qui rallume ne doit pas changer d'apparence.
+  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) {
+    btnKey.down = true;
+    btnKey.longFired = true;
+    btnKey.since = millis();
+  }
 
   tft.init();
   tft.setRotation(1);
@@ -618,6 +749,10 @@ void setup() {
     screenMessage("Erreur memoire", "LittleFS ne demarre pas.");
     delay(5000);
   }
+  if (!LittleFS.exists("/a")) LittleFS.mkdir("/a");
+  // Fichiers de la version 0.1 (un seul média).
+  LittleFS.remove("/asset.bin");
+  LittleFS.remove("/asset.tmp");
 
   spr.setColorDepth(16);
   if (!spr.createSprite(SCREEN_W, SCREEN_H)) {
@@ -639,20 +774,29 @@ static const GFXfont *fontFor(int size) {
 void loop() {
   static int frame = 0;
   static uint32_t frameStarted = 0;
+  static uint32_t slideStarted = 0;
   static float textX = SCREEN_W;
   static int textW = 0;
   static uint32_t lastTick = millis();
   static uint32_t pairingUntil = 0;
+  static uint32_t indicatorUntil = 0;
   static bool showingPortal = false;
+  static bool slideChanged = true;
 
   int boot = readButton(btnBoot);
   int key = readButton(btnKey);
   if (boot == 1) {
     pairingUntil = pairingUntil ? 0 : millis() + 30000;
     if (pairingUntil) screenPairing();
+    syncRequested = true;  // utile en mode économie : se reconnecte
   }
   if (boot == 2) portalRequested = true;
-  if (key == 1) syncRequested = true;
+  if (key == 2) powerOff();
+  if (key == 1 && slideCount > 1) {
+    currentSlide = (currentSlide + 1) % slideCount;
+    slideChanged = true;
+    indicatorUntil = millis() + 1200;
+  }
 
   if (portalActive) {
     if (!showingPortal) screenPortal();
@@ -671,46 +815,68 @@ void loop() {
   if (reloadScene) {
     reloadScene = false;
     loadScene();
-    spr.setFreeFont(fontFor(scene.textSize));
-    textW = spr.textWidth(scene.text);
-    textX = SCREEN_W;
-    frame = 0;
-    frameStarted = millis();
+    slideChanged = true;
   }
 
   uint32_t now = millis();
+  if (settings.autoSwitch > 0 && slideCount > 1 && now - slideStarted >= (uint32_t)settings.autoSwitch * 1000) {
+    currentSlide = (currentSlide + 1) % slideCount;
+    slideChanged = true;
+  }
+
+  Slide &sl = slides[currentSlide];
+  if (slideChanged) {
+    slideChanged = false;
+    spr.setFreeFont(fontFor(sl.textSize));
+    textW = spr.textWidth(sl.text);
+    textX = SCREEN_W;
+    frame = 0;
+    frameStarted = now;
+    slideStarted = now;
+  }
+
   float dt = (now - lastTick) / 1000.0f;
   lastTick = now;
 
   // Fond : image de l'animation, ou couleur unie.
-  if (frameCount > 0) {
-    if (frameCount > 1 && now - frameStarted >= delays[frame]) {
-      frame = (frame + 1) % frameCount;
+  uint8_t *frames = framesOf(currentSlide);
+  if (frames && sl.frameCount > 0) {
+    if (sl.frameCount > 1 && now - frameStarted >= sl.delays[frame]) {
+      frame = (frame + 1) % sl.frameCount;
       frameStarted = now;
     }
     memcpy(spr.getPointer(), frames + (size_t)frame * FRAME_BYTES, FRAME_BYTES);
   } else {
-    spr.fillSprite(scene.bg);
+    spr.fillSprite(sl.bg);
   }
 
-  if (scene.textShow && scene.text.length()) {
-    int y = scene.position == "top" ? 30 : scene.position == "bottom" ? 140 : 85;
+  if (sl.textShow && sl.text.length()) {
     int x;
-    if (scene.speed > 0) {
-      textX -= scene.speed * dt;
+    if (sl.speed > 0) {
+      textX -= sl.speed * dt;
       if (textX < -textW) textX = SCREEN_W;
       x = (int)textX;
     } else {
       x = (SCREEN_W - textW) / 2;
     }
-    spr.setFreeFont(fontFor(scene.textSize));
+    spr.setFreeFont(fontFor(sl.textSize));
     spr.setTextDatum(ML_DATUM);
-    if (frameCount > 0) {
+    if (frames) {
       spr.setTextColor(TFT_BLACK);
-      spr.drawString(scene.text, x + 2, y + 2);
+      spr.drawString(sl.text, x + 2, sl.textY + 2);
     }
-    spr.setTextColor(scene.textColor);
-    spr.drawString(scene.text, x, y);
+    spr.setTextColor(sl.textColor);
+    spr.drawString(sl.text, x, sl.textY);
+  }
+
+  // « 2/4 » quelques instants après un changement d'apparence.
+  if (now < indicatorUntil) {
+    String label = String(currentSlide + 1) + "/" + String(slideCount);
+    spr.fillRoundRect(SCREEN_W - 52, 6, 46, 22, 6, TFT_BLACK);
+    spr.setTextFont(2);
+    spr.setTextDatum(MC_DATUM);
+    spr.setTextColor(TFT_WHITE);
+    spr.drawString(label, SCREEN_W - 29, 17);
   }
 
   // Barre de progression pendant un téléchargement.

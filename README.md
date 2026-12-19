@@ -1,7 +1,8 @@
 # HairclipSystem
 
 Une barrette à cheveux avec un écran couleur, pilotée depuis le téléphone en Wi-Fi :
-texte défilant, GIF, photo ou extrait de vidéo.
+texte défilant, GIF, photo ou extrait de vidéo. On peut préparer jusqu'à 8 apparences et passer
+de l'une à l'autre avec un bouton de la barrette.
 
 Le projet tient en trois morceaux :
 
@@ -19,11 +20,13 @@ Instance publique : **https://hairclip.sxncorp.fr**
 téléphone ──(webapp)──▶ serveur ◀──(Wi-Fi, long polling)── barrette
 ```
 
-1. Dans la webapp, tu choisis un fond (photo, GIF, vidéo ou couleur) et un texte.
+1. Dans la webapp, tu prépares une ou plusieurs apparences : un fond (photo, GIF, vidéo ou
+   couleur) et un texte pour chacune.
 2. Le navigateur convertit lui-même le média au format de l'écran (320×170, RGB565, tramage
    ordonné) et l'envoie au serveur. Le serveur ne fait aucun traitement d'image.
 3. La barrette garde une requête ouverte vers le serveur (long polling). Dès qu'une nouvelle
-   scène arrive, elle télécharge le média, l'enregistre en flash et l'affiche.
+   scène arrive, elle télécharge les médias manquants, les enregistre en flash et les charge
+   tous en PSRAM : changer d'apparence est instantané.
 4. Le texte est dessiné par la barrette elle-même, par-dessus le fond, pour défiler sans
    saccade quelle que soit sa longueur.
 
@@ -97,8 +100,17 @@ Pour utiliser ton propre serveur, change `HC_SERVER` dans `firmware/platformio.i
 
 | Bouton | Appui court | Appui long (3 s) |
 |---|---|---|
-| `BOOT` (GPIO 0) | Affiche / masque le QR code d'appairage | Ouvre le réglage Wi-Fi |
-| `IO14` (GPIO 14) | Se reconnecte et récupère l'affichage maintenant | — |
+| `BOOT` (GPIO 0) | Affiche / masque le QR code d'appairage et se reconnecte au serveur | Ouvre le réglage Wi-Fi |
+| `IO14` (GPIO 14) | Apparence suivante | Éteint la barrette |
+
+Les apparences peuvent aussi défiler seules (réglage « Changer d'apparence » dans la webapp).
+
+### Éteindre
+
+`IO14` maintenu 3 s met la barrette en veille profonde : écran, rétroéclairage et Wi-Fi
+coupés. Un appui sur `IO14` la rallume sur la même apparence. La carte n'a pas d'interrupteur :
+en veille, elle consomme encore un peu (la batterie se vide en plusieurs jours, pas en heures).
+Pour la ranger longtemps, débranche la batterie.
 
 ## Serveur et webapp
 
@@ -127,11 +139,34 @@ présentée par une barrette devient la sienne.
 | `GET` | `poll?v=<version>` | barrette | Renvoie la scène dès qu'elle change (25 s max) |
 | `GET` | `asset/<sha256>` | barrette, webapp | Télécharge un média |
 | `POST` | `asset` | webapp | Envoie un média au format HCF1 |
-| `PUT` | `scene` | webapp | Change l'affichage |
+| `PUT` | `scene` | webapp | Change l'affichage (voir ci-dessous) |
 | `GET` | `status` | webapp | En ligne, batterie, version affichée |
 
 La barrette ajoute `mv` (tension batterie), `usb`, `rssi` et `v` (version affichée) à ses
 requêtes ; la webapp s'en sert pour l'état et la confirmation de réception.
+
+### Scène
+
+```json
+{
+  "slides": [
+    {
+      "media": { "hash": "<sha256 d'un média envoyé>" },
+      "bg": "#000000",
+      "text": { "show": true, "content": "salut", "color": "#ffffff", "size": 2, "speed": 60, "position": "center" }
+    }
+  ],
+  "brightness": 80,
+  "flip": false,
+  "stayOnline": true,
+  "autoSwitch": 0
+}
+```
+
+De 1 à 8 apparences. `size` va de 1 à 3, `speed` en pixels par seconde (0 : texte fixe et
+centré), `position` vaut `top`, `center` ou `bottom`, `autoSwitch` en secondes (0 : au bouton).
+Les médias de toutes les apparences totalisent 48 images au maximum, pour tenir ensemble dans
+la PSRAM.
 
 ### Format de média HCF1
 
@@ -141,7 +176,7 @@ durée de chaque image en ms, u16 × images
 images en RGB565 big-endian, 320 × 170 × 2 octets chacune
 ```
 
-Au plus 48 images (environ 5,2 Mo). Le big-endian correspond à l'ordre d'octets des sprites
+Au plus 48 images (environ 5,2 Mo), toutes apparences confondues. Le big-endian correspond à l'ordre d'octets des sprites
 TFT_eSPI : la barrette copie chaque image telle quelle dans son tampon.
 
 ## Limites connues

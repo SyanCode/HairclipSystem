@@ -218,3 +218,26 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .foot { padding-top: 18px; padding-bottom: 28px; font-size: 13px; color: var(--muted); text-align: center; }
 .foot a { color: inherit; }
+
+/* Apparences */
+.slides-bar { display: flex; gap: 8px; align-items: center; margin: 4px 0 10px; }
+.slide-tabs { display: flex; gap: 6px; flex: 1; overflow-x: auto; }
+.slide-tab {
+  min-width: 40px;
+  padding: 8px 0;
+  font-family: var(--mono);
+  border-color: var(--line);
+}
+.slide-tab[aria-selected="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+.add-slide { white-space: nowrap; }
+.slide-actions { text-align: center; margin: -4px 0 14px; }
+
+select {
+  width: 100%;
+  font: inherit;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+}

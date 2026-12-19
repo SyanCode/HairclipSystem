@@ -36,6 +36,11 @@
     </section>
 
     <section id="editor" hidden>
+      <div class="slides-bar">
+        <div id="slideTabs" class="slide-tabs" role="tablist" aria-label="Apparences"></div>
+        <button type="button" id="addSlide" class="ghost add-slide" aria-label="Ajouter une apparence">+ Ajouter</button>
+      </div>
+
       <div class="preview-wrap">
         <canvas id="preview" width="320" height="170" aria-label="Aperçu de l'écran de la barrette"></canvas>
       </div>
@@ -64,6 +69,7 @@
         </div>
 
         <label class="inline">Couleur de fond <input type="color" id="bg" value="#000000"></label>
+        <p id="budget" class="hint"></p>
       </fieldset>
 
       <fieldset>
@@ -88,13 +94,25 @@
         </div>
       </fieldset>
 
+      <p class="slide-actions"><button type="button" id="removeSlide" class="link">Supprimer cette apparence</button></p>
+
       <fieldset>
-        <legend>Barrette</legend>
+        <legend>Barrette (toutes les apparences)</legend>
         <label for="brightness">Luminosité <output id="brightnessOut"></output></label>
         <input type="range" id="brightness" min="5" max="100" step="5" value="80">
+        <label for="autoSwitch">Changer d'apparence</label>
+        <select id="autoSwitch">
+          <option value="0">Au bouton IO14 seulement</option>
+          <option value="5">Toutes les 5 s</option>
+          <option value="10">Toutes les 10 s</option>
+          <option value="30">Toutes les 30 s</option>
+          <option value="60">Toutes les minutes</option>
+          <option value="300">Toutes les 5 minutes</option>
+        </select>
         <label class="switch"><input type="checkbox" id="flip"><span>Retourner l'écran</span></label>
         <label class="switch"><input type="checkbox" id="stayOnline" checked><span>Rester connectée</span></label>
-        <p class="hint">Si tu la désactives, la barrette coupe le Wi-Fi après avoir reçu l'affichage : la batterie dure plus longtemps, mais tes changements n'arrivent qu'après un appui sur le bouton <span class="mono">IO14</span> de la carte.</p>
+        <p class="hint">Si tu la désactives, la barrette coupe le Wi-Fi après avoir reçu l'affichage : la batterie dure plus longtemps, mais tes changements n'arrivent qu'après un appui sur le bouton <span class="mono">BOOT</span> de la carte.</p>
+        <p class="hint">Sur la barrette : <span class="mono">IO14</span> passe à l'apparence suivante. Maintenu 3 s, il éteint la barrette ; un appui la rallume.</p>
       </fieldset>
 
       <div class="actions">

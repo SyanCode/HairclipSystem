@@ -44,6 +44,7 @@ function loadDevices() {
     if (!name.endsWith('.json')) continue;
     try {
       const dev = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      dev.scene = migrateScene(dev.scene);
       if (ID_RE.test(dev.id)) devices.set(dev.id, dev);
     } catch (err) {
       console.error(`Fichier illisible ignoré : ${name}`, err.message);
@@ -60,7 +61,9 @@ async function saveDevice(dev) {
 
 // ---------- scène ----------
 
-function defaultScene() {
+const MAX_SLIDES = 8;
+
+function defaultSlide() {
   return {
     media: null,
     bg: '#000000',
@@ -72,10 +75,24 @@ function defaultScene() {
       speed: 60,
       position: 'center',
     },
+  };
+}
+
+function defaultScene() {
+  return {
+    slides: [defaultSlide()],
     brightness: 80,
     flip: false,
     stayOnline: true,
+    autoSwitch: 0,
   };
+}
+
+// Ancien format (une seule apparence à la racine) -> liste d'apparences.
+function migrateScene(scene) {
+  if (!scene || Array.isArray(scene.slides)) return scene;
+  const { media = null, bg, text, ...rest } = scene;
+  return { ...defaultScene(), ...rest, slides: [{ media, bg: bg || '#000000', text: text || defaultSlide().text }] };
 }
 
 const clampNum = (v, min, max, def) => {
@@ -84,8 +101,8 @@ const clampNum = (v, min, max, def) => {
 };
 const color = (v, def) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : def);
 
-function sanitizeScene(input, dev) {
-  const d = defaultScene();
+function sanitizeSlide(input, dev) {
+  const d = defaultSlide();
   const s = input && typeof input === 'object' ? input : {};
   const t = s.text && typeof s.text === 'object' ? s.text : {};
   let media = null;
@@ -105,9 +122,31 @@ function sanitizeScene(input, dev) {
       speed: clampNum(t.speed, 0, 240, d.text.speed),
       position: ['top', 'center', 'bottom'].includes(t.position) ? t.position : 'center',
     },
+  };
+}
+
+function sanitizeScene(input, dev) {
+  const d = defaultScene();
+  const s = migrateScene(input && typeof input === 'object' ? input : {}) || {};
+  const list = Array.isArray(s.slides) ? s.slides : [];
+  if (list.length < 1 || list.length > MAX_SLIDES) throw httpError(400, `Entre 1 et ${MAX_SLIDES} apparences.`);
+  const slides = list.map((slide) => sanitizeSlide(slide, dev));
+  // Toutes les images doivent tenir ensemble dans la mémoire de la barrette.
+  const frames = new Set();
+  let total = 0;
+  for (const slide of slides) {
+    if (slide.media && !frames.has(slide.media.hash)) {
+      frames.add(slide.media.hash);
+      total += slide.media.frames;
+    }
+  }
+  if (total > MAX_FRAMES) throw httpError(400, `${total} images au total : la barrette en garde ${MAX_FRAMES} au maximum.`);
+  return {
+    slides,
     brightness: clampNum(s.brightness, 5, 100, d.brightness),
     flip: Boolean(s.flip),
     stayOnline: s.stayOnline !== false,
+    autoSwitch: clampNum(s.autoSwitch, 0, 3600, d.autoSwitch),
   };
 }
 
@@ -127,9 +166,9 @@ function parseAsset(buf) {
 }
 
 async function collectUnusedAssets(dev) {
-  const keep = dev.scene.media ? dev.scene.media.hash : null;
+  const keep = new Set(dev.scene.slides.filter((sl) => sl.media).map((sl) => sl.media.hash));
   for (const hash of Object.keys(dev.assets || {})) {
-    if (hash === keep) continue;
+    if (keep.has(hash)) continue;
     // On garde les médias récents : une scène peut être envoyée juste après.
     if (Date.now() - dev.assets[hash].at < 10 * 60 * 1000) continue;
     delete dev.assets[hash];
