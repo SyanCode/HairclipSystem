@@ -23,12 +23,37 @@ class HairclipUsb {
     // 0x303a : identifiant USB d'Espressif (ESP32-S3).
     this.port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
     await this.port.open({ baudRate: 115200, bufferSize: 65536 });
+    // RTS levé + DTR baissé redémarre l'ESP32-S3 : on garde RTS bas, à l'ouverture comme à la fermeture.
+    await this.port.setSignals({ requestToSend: false, dataTerminalReady: true }).catch(() => {});
     this.reader = this.port.readable.getReader();
     this.writer = this.port.writable.getWriter();
     navigator.serial.addEventListener('disconnect', (e) => {
       if (e.target === this.port) this.onDisconnect();
     });
-    return this.status();
+    window.addEventListener('pagehide', () => this.close());
+    // Si la barrette vient de redémarrer, elle met une seconde à écouter : on redemande.
+    let lastErr;
+    for (let i = 0; i < 4; i++) {
+      try {
+        return await this.status(2500);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr;
+  }
+
+  async close() {
+    if (!this.port) return;
+    const port = this.port;
+    this.port = null;
+    try {
+      await port.setSignals({ requestToSend: false, dataTerminalReady: false });
+      await this.reader.cancel().catch(() => {});
+      this.reader.releaseLock();
+      this.writer.releaseLock();
+      await port.close();
+    } catch {}
   }
 
   get connected() {
@@ -97,10 +122,10 @@ class HairclipUsb {
     return next;
   }
 
-  status() {
+  status(timeout = 10000) {
     return this.run(async () => {
       await this.send({ op: 'status' });
-      return this.expect('status');
+      return this.expect('status', timeout);
     });
   }
 

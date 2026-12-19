@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.6.1";
+static const char *FW_VERSION = "0.6.2";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -1054,10 +1054,29 @@ static void localTask(void *) {
 // câble USB. Une commande JSON par ligne ; chaque réponse est une ligne qui commence
 // par « @ ». Les octets d'un média suivent sa commande, par blocs de 16 Ko confirmés.
 
+// Écrit tout, quitte à attendre : un octet perdu casse le JSON ou le média.
+static bool usbWriteAll(const uint8_t *p, size_t n) {
+  uint32_t last = millis();
+  while (n) {
+    size_t w = Serial.write(p, min(n, (size_t)256));
+    if (w) {
+      p += w;
+      n -= w;
+      last = millis();
+    } else if (millis() - last > 3000) {
+      return false;  // ordinateur parti
+    } else {
+      delay(1);
+    }
+  }
+  return true;
+}
+
 static void usbReply(JsonDocument &d) {
-  Serial.print('@');
-  serializeJson(d, Serial);
-  Serial.print('\n');
+  String out = "@";
+  serializeJson(d, out);
+  out += '\n';
+  usbWriteAll((const uint8_t *)out.c_str(), out.length());
 }
 
 static void usbError(const char *op, const String &message) {
@@ -1184,7 +1203,9 @@ static void usbHandle(const String &line) {
     d["size"] = a.size();
     usbReply(d);
     static uint8_t buf[4096];
-    for (size_t n; (n = a.read(buf, sizeof(buf))) > 0;) Serial.write(buf, n);
+    for (size_t n; (n = a.read(buf, sizeof(buf))) > 0;) {
+      if (!usbWriteAll(buf, n)) break;
+    }
     a.close();
     return;
   }
@@ -1317,6 +1338,8 @@ void setup() {
   pinMode(PIN_BTN_BOOT, INPUT_PULLUP);
   pinMode(PIN_BTN_KEY, INPUT_PULLUP);
   Serial.setRxBufferSize(16384);
+  Serial.setTxBufferSize(16384);
+  Serial.setTxTimeoutMs(50);
   Serial.begin(115200);
 
   // Réveil par IO14 : l'appui qui rallume ne doit pas changer d'apparence.
