@@ -78,7 +78,8 @@ Sans rien installer : télécharge `hairclip-firmware.bin` dans les
 `0x0` depuis Chrome ou Edge sur [esp.huhn.me](https://esp.huhn.me/) (Connect → choisir le port →
 fichier à `0x0` → Program), et appuie sur `RST`.
 
-Chaque push compile aussi le firmware sur GitHub Actions ; pousser un tag `v*` publie une release.
+Chaque push compile le firmware sur GitHub Actions ; sur `main`, changer `FW_VERSION` dans
+`firmware/src/main.cpp` publie la release correspondante.
 
 Si la carte n'apparaît pas en USB : maintiens `BOOT`, appuie sur `RST`, relâche `BOOT`, puis
 relance le flash.
