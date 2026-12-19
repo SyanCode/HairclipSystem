@@ -1,0 +1,395 @@
+// Serveur Hairclip : sert la webapp et fait le lien entre la webapp et la barrette.
+// Aucune dépendance : uniquement les modules de Node.
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+const crypto = require('crypto');
+const os = require('os');
+
+const PORT = Number(process.env.PORT) || 7110;
+// Les données vivent hors du dossier de la release pour survivre aux déploiements.
+const DATA_DIR = process.env.DATA_DIR || path.join(os.homedir(), '.hairclip-data');
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+
+const SCREEN_W = 320;
+const SCREEN_H = 170;
+const FRAME_BYTES = SCREEN_W * SCREEN_H * 2;
+const MAX_FRAMES = 48;
+const HEADER_BYTES = 12;
+const MAX_ASSET_BYTES = HEADER_BYTES + MAX_FRAMES * 2 + MAX_FRAMES * FRAME_BYTES;
+const POLL_TIMEOUT_MS = 25000;
+const ONLINE_WINDOW_MS = 45000;
+
+const ID_RE = /^[a-f0-9]{12}$/;
+const TOKEN_RE = /^[a-f0-9]{32}$/;
+const HASH_RE = /^[a-f0-9]{64}$/;
+
+const devices = new Map(); // id -> état de l'appareil
+const waiters = new Map(); // id -> Set<{res, timer}>
+
+// ---------- stockage ----------
+
+const deviceFile = (id) => path.join(DATA_DIR, 'devices', `${id}.json`);
+const assetDir = (id) => path.join(DATA_DIR, 'assets', id);
+const assetFile = (id, hash) => path.join(assetDir(id), `${hash}.bin`);
+
+function loadDevices() {
+  const dir = path.join(DATA_DIR, 'devices');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(DATA_DIR, 'assets'), { recursive: true });
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const dev = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      if (ID_RE.test(dev.id)) devices.set(dev.id, dev);
+    } catch (err) {
+      console.error(`Fichier illisible ignoré : ${name}`, err.message);
+    }
+  }
+}
+
+async function saveDevice(dev) {
+  const file = deviceFile(dev.id);
+  const tmp = `${file}.tmp`;
+  await fsp.writeFile(tmp, JSON.stringify(dev, null, 2));
+  await fsp.rename(tmp, file);
+}
+
+// ---------- scène ----------
+
+function defaultScene() {
+  return {
+    media: null,
+    bg: '#000000',
+    text: {
+      show: true,
+      content: 'ask me about my hair clip',
+      color: '#ffffff',
+      size: 2,
+      speed: 60,
+      position: 'center',
+    },
+    brightness: 80,
+    flip: false,
+    stayOnline: true,
+  };
+}
+
+const clampNum = (v, min, max, def) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
+};
+const color = (v, def) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : def);
+
+function sanitizeScene(input, dev) {
+  const d = defaultScene();
+  const s = input && typeof input === 'object' ? input : {};
+  const t = s.text && typeof s.text === 'object' ? s.text : {};
+  let media = null;
+  if (s.media && typeof s.media === 'object' && HASH_RE.test(s.media.hash)) {
+    const known = dev.assets && dev.assets[s.media.hash];
+    if (!known) throw httpError(400, 'Média inconnu : renvoie-le avant la scène.');
+    media = { hash: s.media.hash, frames: known.frames, bytes: known.bytes };
+  }
+  return {
+    media,
+    bg: color(s.bg, d.bg),
+    text: {
+      show: t.show !== false,
+      content: String(t.content ?? '').slice(0, 200),
+      color: color(t.color, d.text.color),
+      size: clampNum(t.size, 1, 3, d.text.size),
+      speed: clampNum(t.speed, 0, 240, d.text.speed),
+      position: ['top', 'center', 'bottom'].includes(t.position) ? t.position : 'center',
+    },
+    brightness: clampNum(s.brightness, 5, 100, d.brightness),
+    flip: Boolean(s.flip),
+    stayOnline: s.stayOnline !== false,
+  };
+}
+
+// Vérifie un fichier d'animation : en-tête "HCF1", taille, nombre d'images.
+function parseAsset(buf) {
+  if (buf.length < HEADER_BYTES || buf.toString('ascii', 0, 4) !== 'HCF1') {
+    throw httpError(400, 'Format de média invalide.');
+  }
+  const w = buf.readUInt16LE(4);
+  const h = buf.readUInt16LE(6);
+  const frames = buf.readUInt16LE(8);
+  if (w !== SCREEN_W || h !== SCREEN_H) throw httpError(400, `Le média doit faire ${SCREEN_W}×${SCREEN_H}.`);
+  if (frames < 1 || frames > MAX_FRAMES) throw httpError(400, `Entre 1 et ${MAX_FRAMES} images.`);
+  const expected = HEADER_BYTES + frames * 2 + frames * FRAME_BYTES;
+  if (buf.length !== expected) throw httpError(400, 'Taille du média incohérente.');
+  return { frames };
+}
+
+async function collectUnusedAssets(dev) {
+  const keep = dev.scene.media ? dev.scene.media.hash : null;
+  for (const hash of Object.keys(dev.assets || {})) {
+    if (hash === keep) continue;
+    // On garde les médias récents : une scène peut être envoyée juste après.
+    if (Date.now() - dev.assets[hash].at < 10 * 60 * 1000) continue;
+    delete dev.assets[hash];
+    await fsp.rm(assetFile(dev.id, hash), { force: true });
+  }
+}
+
+// ---------- HTTP ----------
+
+function httpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+function send(res, status, body, headers = {}) {
+  const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
+  const data = isJson ? JSON.stringify(body) : body;
+  res.writeHead(status, {
+    'Content-Type': isJson ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+    'Content-Length': Buffer.byteLength(data),
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+  res.end(data);
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(httpError(413, 'Fichier trop lourd.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJson(req) {
+  const buf = await readBody(req, 64 * 1024);
+  try {
+    return JSON.parse(buf.toString('utf8') || '{}');
+  } catch {
+    throw httpError(400, 'JSON invalide.');
+  }
+}
+
+const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
+
+function bearer(req) {
+  const h = req.headers.authorization || '';
+  const m = /^Bearer ([a-f0-9]{32})$/.exec(h);
+  return m ? m[1] : null;
+}
+
+function authorize(req, dev) {
+  const token = bearer(req);
+  if (!token || !dev) throw httpError(401, 'Barrette inconnue ou clé invalide.');
+  const a = Buffer.from(sha256(token), 'hex');
+  const b = Buffer.from(dev.tokenHash, 'hex');
+  if (!crypto.timingSafeEqual(a, b)) throw httpError(401, 'Barrette inconnue ou clé invalide.');
+}
+
+function publicStatus(dev) {
+  const online = Date.now() - (dev.lastSeen || 0) < ONLINE_WINDOW_MS;
+  return {
+    id: dev.id,
+    online,
+    lastSeen: dev.lastSeen || null,
+    battery: dev.battery ?? null,
+    charging: dev.charging ?? null,
+    rssi: dev.rssi ?? null,
+    fw: dev.fw || null,
+    syncedVersion: dev.syncedVersion ?? null,
+    version: dev.version,
+    scene: dev.scene,
+  };
+}
+
+function devicePayload(dev) {
+  return { v: dev.version, scene: dev.scene };
+}
+
+function notify(dev) {
+  const set = waiters.get(dev.id);
+  if (!set) return;
+  for (const w of set) {
+    clearTimeout(w.timer);
+    send(w.res, 200, devicePayload(dev));
+  }
+  waiters.delete(dev.id);
+}
+
+function noteDeviceSeen(dev, url) {
+  dev.lastSeen = Date.now();
+  const bat = Number(url.searchParams.get('mv'));
+  if (Number.isFinite(bat) && bat > 0) dev.battery = bat;
+  const rssi = Number(url.searchParams.get('rssi'));
+  if (Number.isFinite(rssi) && rssi < 0) dev.rssi = rssi;
+  const synced = Number(url.searchParams.get('v'));
+  if (Number.isFinite(synced)) dev.syncedVersion = synced;
+  dev.charging = url.searchParams.get('usb') === '1';
+}
+
+// Routes de l'API : /api/d/<id>/<action>[/<hash>]
+async function handleApi(req, res, url) {
+  const parts = url.pathname.split('/').filter(Boolean); // api, d, id, action, extra
+  if (parts[1] !== 'd' || !ID_RE.test(parts[2] || '')) throw httpError(404, 'Introuvable.');
+  const id = parts[2];
+  const action = parts[3];
+  let dev = devices.get(id);
+
+  // La barrette s'annonce. La première clé reçue devient celle de la barrette.
+  if (action === 'hello' && req.method === 'POST') {
+    const token = bearer(req);
+    if (!token || !TOKEN_RE.test(token)) throw httpError(401, 'Clé absente.');
+    const body = await readJson(req);
+    if (!dev) {
+      dev = {
+        id,
+        tokenHash: sha256(token),
+        createdAt: Date.now(),
+        version: 1,
+        scene: defaultScene(),
+        assets: {},
+      };
+      devices.set(id, dev);
+      console.log(`Nouvelle barrette enregistrée : ${id}`);
+    }
+    authorize(req, dev);
+    dev.fw = String(body.fw || '').slice(0, 32);
+    noteDeviceSeen(dev, url);
+    await saveDevice(dev);
+    return send(res, 200, devicePayload(dev));
+  }
+
+  authorize(req, dev);
+
+  // La barrette attend une nouvelle scène (long polling).
+  if (action === 'poll' && req.method === 'GET') {
+    noteDeviceSeen(dev, url);
+    const known = Number(url.searchParams.get('v'));
+    if (known !== dev.version) return send(res, 200, devicePayload(dev));
+    const entry = { res };
+    entry.timer = setTimeout(() => {
+      waiters.get(id)?.delete(entry);
+      send(res, 200, devicePayload(dev));
+    }, POLL_TIMEOUT_MS);
+    if (!waiters.has(id)) waiters.set(id, new Set());
+    waiters.get(id).add(entry);
+    req.on('close', () => {
+      clearTimeout(entry.timer);
+      waiters.get(id)?.delete(entry);
+    });
+    return;
+  }
+
+  // La barrette télécharge un média.
+  if (action === 'asset' && req.method === 'GET') {
+    const hash = parts[4];
+    if (!HASH_RE.test(hash || '') || !dev.assets[hash]) throw httpError(404, 'Média introuvable.');
+    const file = assetFile(id, hash);
+    const stat = await fsp.stat(file);
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': stat.size,
+      'Cache-Control': 'no-store',
+    });
+    fs.createReadStream(file).pipe(res);
+    return;
+  }
+
+  // La webapp envoie un média déjà converti au format de l'écran.
+  if (action === 'asset' && req.method === 'POST') {
+    const buf = await readBody(req, MAX_ASSET_BYTES);
+    const { frames } = parseAsset(buf);
+    const hash = sha256(buf);
+    await fsp.mkdir(assetDir(id), { recursive: true });
+    await fsp.writeFile(assetFile(id, hash), buf);
+    dev.assets[hash] = { frames, bytes: buf.length, at: Date.now() };
+    await saveDevice(dev);
+    return send(res, 200, { hash, frames, bytes: buf.length });
+  }
+
+  // La webapp change ce qui est affiché.
+  if (action === 'scene' && req.method === 'PUT') {
+    const body = await readJson(req);
+    dev.scene = sanitizeScene(body, dev);
+    dev.version += 1;
+    await collectUnusedAssets(dev);
+    await saveDevice(dev);
+    notify(dev);
+    return send(res, 200, publicStatus(dev));
+  }
+
+  if (action === 'status' && req.method === 'GET') {
+    return send(res, 200, publicStatus(dev));
+  }
+
+  throw httpError(404, 'Introuvable.');
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json',
+};
+
+async function serveStatic(req, res, url) {
+  let rel = decodeURIComponent(url.pathname);
+  if (rel === '/' || rel === '') rel = '/index.html';
+  const file = path.normalize(path.join(PUBLIC_DIR, rel));
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) throw httpError(404, 'Introuvable.');
+  let data;
+  try {
+    data = await fsp.readFile(file);
+  } catch {
+    throw httpError(404, 'Introuvable.');
+  }
+  res.writeHead(200, {
+    'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+    'Content-Length': data.length,
+    'Cache-Control': rel === '/index.html' ? 'no-cache' : 'public, max-age=300',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  });
+  res.end(data);
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  try {
+    if (url.pathname === '/healthz') return send(res, 200, { ok: true });
+    if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
+    if (req.method !== 'GET' && req.method !== 'HEAD') throw httpError(405, 'Méthode non autorisée.');
+    return await serveStatic(req, res, url);
+  } catch (err) {
+    const status = err.status || 500;
+    if (status === 500) console.error(err);
+    if (!res.headersSent) send(res, status, { error: status === 500 ? 'Erreur serveur.' : err.message });
+  }
+});
+
+// Les long polls durent plus longtemps que le délai par défaut.
+server.requestTimeout = 0;
+server.headersTimeout = 30000;
+server.keepAliveTimeout = 65000;
+
+loadDevices();
+server.listen(PORT, () => {
+  console.log(`Hairclip sur le port ${PORT}, données dans ${DATA_DIR}`);
+});

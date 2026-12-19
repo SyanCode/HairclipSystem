@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Hairclip — ce qu'affiche ta barrette</title>
+  <meta name="description" content="Change ce qu'affiche ta barrette Hairclip : texte défilant, GIF, photo ou extrait de vidéo, envoyé en Wi-Fi.">
+  <meta name="theme-color" content="#ededea">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1 class="brand">Hairclip</h1>
+    <div id="status" class="status" hidden>
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">…</span>
+      <span id="battery" class="battery"></span>
+    </div>
+  </header>
+
+  <main>
+    <section id="pair" class="pair" hidden>
+      <h2>Associer ta barrette</h2>
+      <ol>
+        <li>Allume la barrette et connecte-la au Wi-Fi (au premier démarrage, elle crée un réseau <span class="mono">Hairclip-…</span> pour ça).</li>
+        <li>Appuie une fois sur le bouton <span class="mono">BOOT</span> de la carte : un QR code s'affiche sur l'écran.</li>
+        <li>Scanne-le avec ton téléphone. Cette page s'ouvre déjà associée.</li>
+      </ol>
+      <form id="pairForm" class="pair-form">
+        <label for="pairCode">Ou colle le lien du QR code</label>
+        <input id="pairCode" autocomplete="off" spellcheck="false" placeholder="https://hairclip.sxncorp.fr/#pair=…">
+        <button type="submit">Associer</button>
+        <p id="pairErr" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <section id="editor" hidden>
+      <div class="preview-wrap">
+        <canvas id="preview" width="320" height="170" aria-label="Aperçu de l'écran de la barrette"></canvas>
+      </div>
+
+      <fieldset>
+        <legend>Fond</legend>
+        <div class="row">
+          <label class="file-btn">
+            <input type="file" id="file" accept="image/*,video/*">
+            <span>Photo, GIF ou vidéo</span>
+          </label>
+          <button type="button" id="clearMedia" class="ghost" hidden>Retirer</button>
+        </div>
+        <p id="mediaInfo" class="hint"></p>
+
+        <div id="fitRow" class="seg" role="radiogroup" aria-label="Cadrage" hidden>
+          <label><input type="radio" name="fit" value="cover" checked><span>Remplir</span></label>
+          <label><input type="radio" name="fit" value="contain"><span>Tout voir</span></label>
+        </div>
+
+        <div id="videoRow" class="video-row" hidden>
+          <label for="vStart">Début <output id="vStartOut">0 s</output></label>
+          <input type="range" id="vStart" min="0" max="10" step="0.1" value="0">
+          <label for="vLen">Durée <output id="vLenOut">3 s</output></label>
+          <input type="range" id="vLen" min="1" max="4" step="0.5" value="3">
+        </div>
+
+        <label class="inline">Couleur de fond <input type="color" id="bg" value="#000000"></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Texte</legend>
+        <label class="switch"><input type="checkbox" id="textShow" checked><span>Afficher un texte</span></label>
+        <input type="text" id="textContent" maxlength="200" placeholder="Ton texte" aria-label="Texte affiché">
+        <p class="hint">La police de l'écran n'a pas d'accents ni d'emojis : ils sont simplifiés (é devient e).</p>
+        <div class="grid2">
+          <label class="inline">Couleur <input type="color" id="textColor" value="#ffffff"></label>
+          <div class="seg small" role="radiogroup" aria-label="Taille du texte">
+            <label><input type="radio" name="size" value="1"><span>S</span></label>
+            <label><input type="radio" name="size" value="2" checked><span>M</span></label>
+            <label><input type="radio" name="size" value="3"><span>L</span></label>
+          </div>
+        </div>
+        <label for="speed">Défilement <output id="speedOut"></output></label>
+        <input type="range" id="speed" min="0" max="240" step="10" value="60">
+        <div class="seg" role="radiogroup" aria-label="Position du texte">
+          <label><input type="radio" name="pos" value="top"><span>Haut</span></label>
+          <label><input type="radio" name="pos" value="center" checked><span>Milieu</span></label>
+          <label><input type="radio" name="pos" value="bottom"><span>Bas</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Barrette</legend>
+        <label for="brightness">Luminosité <output id="brightnessOut"></output></label>
+        <input type="range" id="brightness" min="5" max="100" step="5" value="80">
+        <label class="switch"><input type="checkbox" id="flip"><span>Retourner l'écran</span></label>
+        <label class="switch"><input type="checkbox" id="stayOnline" checked><span>Rester connectée</span></label>
+        <p class="hint">Si tu la désactives, la barrette coupe le Wi-Fi après avoir reçu l'affichage : la batterie dure plus longtemps, mais tes changements n'arrivent qu'après un appui sur le bouton <span class="mono">IO14</span> de la carte.</p>
+      </fieldset>
+
+      <div class="actions">
+        <button type="button" id="send" class="primary">Envoyer à la barrette</button>
+        <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
+        <p id="sendMsg" class="send-msg" role="status"></p>
+      </div>
+
+      <p class="forget"><button type="button" id="forget" class="link">Oublier cette barrette sur ce téléphone</button></p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    Projet open source · <a href="https://github.com/SyanCode/HairclipSystem">code sur GitHub</a>
+  </footer>
+
+  <script src="/gif.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

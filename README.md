@@ -1,0 +1,154 @@
+# HairclipSystem
+
+Une barrette à cheveux avec un écran couleur, pilotée depuis le téléphone en Wi-Fi :
+texte défilant, GIF, photo ou extrait de vidéo.
+
+Le projet tient en trois morceaux :
+
+| Dossier | Rôle |
+|---|---|
+| `firmware/` | Programme de la carte LilyGO T-Display-S3 (PlatformIO, Arduino) |
+| `server/` | Serveur Node.js sans dépendance : fait le lien entre la webapp et la barrette |
+| `public/` | Webapp (HTML/CSS/JS sans framework), servie par le serveur |
+
+Instance publique : **https://hairclip.sxncorp.fr**
+
+## Comment ça marche
+
+```
+téléphone ──(webapp)──▶ serveur ◀──(Wi-Fi, long polling)── barrette
+```
+
+1. Dans la webapp, tu choisis un fond (photo, GIF, vidéo ou couleur) et un texte.
+2. Le navigateur convertit lui-même le média au format de l'écran (320×170, RGB565, tramage
+   ordonné) et l'envoie au serveur. Le serveur ne fait aucun traitement d'image.
+3. La barrette garde une requête ouverte vers le serveur (long polling). Dès qu'une nouvelle
+   scène arrive, elle télécharge le média, l'enregistre en flash et l'affiche.
+4. Le texte est dessiné par la barrette elle-même, par-dessus le fond, pour défiler sans
+   saccade quelle que soit sa longueur.
+
+Le dernier affichage reçu est stocké sur la carte : la barrette le montre au démarrage,
+même sans Wi-Fi.
+
+## Matériel
+
+| Pièce | Notes |
+|---|---|
+| LilyGO T-Display-S3 (ESP32-S3, écran 1,9" ST7789, 16 Mo flash, 8 Mo PSRAM) | Version sans broches soudées : rien à souder |
+| Batterie LiPo 3,7 V **protégée** (PCM), prise **JST 1,25 mm** 2 broches | Voir la section batterie |
+| Plaque acrylique transparente ~30×70 mm | Des « ébauches de porte-clés » en acrylique font l'affaire |
+| Barrette française (automatique) vierge de 6 cm | Pas de barrette clic-clac : elle doit pouvoir se fermer sous une plaque rigide |
+| Adhésif double face transparent + colle forte | Colle pour la barrette sous la plaque, adhésif pour la batterie et la carte |
+
+Empilement, de bas en haut : barrette → plaque → batterie → carte (écran vers le haut).
+
+### Batterie : à lire
+
+La carte recharge la batterie par l'USB-C à environ 500 mA. Une LiPo ne devrait pas être
+chargée au-delà de sa capacité par heure (1C) : **prends 500 mAh ou plus**. Une 150 mAh
+fonctionne mais s'use vite et chauffe à chaque recharge.
+
+- Vérifie la polarité avant de brancher : les prises JST 1,25 ne sont pas standardisées et
+  certaines batteries ont le rouge et le noir inversés par rapport aux marques `+`/`−` de la carte.
+- Ne recharge jamais la barrette pendant qu'elle est portée. Recharge-la posée sur une surface
+  non inflammable, en restant à côté.
+- Isole la batterie du métal de la barrette et ne la colle pas : un adhésif suffit.
+- Une batterie gonflée ne se réutilise pas.
+
+Autonomie estimée (pas encore mesurée) : de l'ordre de 4 h avec une 500 mAh, Wi-Fi actif et luminosité
+élevée. Baisser la luminosité et désactiver « Rester connectée » l'allonge nettement.
+
+## Firmware
+
+### Compiler et flasher
+
+Avec [PlatformIO](https://platformio.org/) :
+
+```sh
+cd firmware
+pio run -t upload
+pio device monitor   # journal série, facultatif
+```
+
+Chaque push compile aussi le firmware sur GitHub Actions. L'onglet **Actions** fournit
+`hairclip-firmware.bin`, une image complète à flasher à l'adresse `0x0`, par exemple avec
+[ESP Web Tools](https://esp.huhn.me/) depuis Chrome, sans rien installer.
+
+Si la carte n'apparaît pas en USB : maintiens `BOOT`, appuie sur `RST`, relâche `BOOT`, puis
+relance le flash.
+
+Pour utiliser ton propre serveur, change `HC_SERVER` dans `firmware/platformio.ini`.
+
+### Premier démarrage
+
+1. Sans réseau enregistré, la barrette ouvre un réseau Wi-Fi `Hairclip-XXXX` et affiche un QR
+   code pour le rejoindre.
+2. Sur la page qui s'ouvre (sinon `http://192.168.4.1`), ajoute un ou plusieurs réseaux. Trois
+   sont mémorisés, par exemple la box et le partage de connexion du téléphone : la barrette
+   prend celui qui capte le mieux.
+3. Appuie sur **Terminer** : elle redémarre et se connecte au serveur.
+4. Appuie sur `BOOT` : un QR code d'appairage s'affiche. Scanne-le, la webapp s'ouvre déjà
+   associée à cette barrette.
+
+### Boutons
+
+| Bouton | Appui court | Appui long (3 s) |
+|---|---|---|
+| `BOOT` (GPIO 0) | Affiche / masque le QR code d'appairage | Ouvre le réglage Wi-Fi |
+| `IO14` (GPIO 14) | Se reconnecte et récupère l'affichage maintenant | — |
+
+## Serveur et webapp
+
+```sh
+npm start            # écoute sur le port 7110
+```
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `PORT` | `7110` | Port HTTP |
+| `DATA_DIR` | `~/.hairclip-data` | Barrettes et médias. Hors du dossier de l'app pour survivre aux déploiements |
+
+Mettre un reverse proxy HTTPS devant (nginx, Caddy). Le long polling dure 25 s : un délai de
+proxy d'au moins 60 s suffit.
+
+### API
+
+Toutes les routes sont sous `/api/d/<id>/` et demandent `Authorization: Bearer <clé>`.
+`<id>` (12 caractères hexa) vient de l'adresse MAC de la carte ; la clé (32 caractères hexa) est
+tirée au hasard au premier démarrage et figure dans le QR code d'appairage. La première clé
+présentée par une barrette devient la sienne.
+
+| Méthode | Route | Appelée par | Rôle |
+|---|---|---|---|
+| `POST` | `hello` | barrette | S'annonce, enregistre la barrette au premier appel |
+| `GET` | `poll?v=<version>` | barrette | Renvoie la scène dès qu'elle change (25 s max) |
+| `GET` | `asset/<sha256>` | barrette, webapp | Télécharge un média |
+| `POST` | `asset` | webapp | Envoie un média au format HCF1 |
+| `PUT` | `scene` | webapp | Change l'affichage |
+| `GET` | `status` | webapp | En ligne, batterie, version affichée |
+
+La barrette ajoute `mv` (tension batterie), `usb`, `rssi` et `v` (version affichée) à ses
+requêtes ; la webapp s'en sert pour l'état et la confirmation de réception.
+
+### Format de média HCF1
+
+```
+"HCF1" | largeur u16 | hauteur u16 | images u16 | réservé u16     (little-endian)
+durée de chaque image en ms, u16 × images
+images en RGB565 big-endian, 320 × 170 × 2 octets chacune
+```
+
+Au plus 48 images (environ 5,2 Mo). Le big-endian correspond à l'ordre d'octets des sprites
+TFT_eSPI : la barrette copie chaque image telle quelle dans son tampon.
+
+## Limites connues
+
+- Le texte n'utilise que l'ASCII (polices FreeFont) : la webapp retire les accents et
+  remplace les emojis par `?`.
+- Une vidéo est découpée en 4 s maximum, à 12 images par seconde.
+- La barrette ne vérifie pas le certificat HTTPS du serveur. La clé ne donne accès qu'à
+  l'affichage de cette barrette.
+
+## Licence
+
+MIT, voir [LICENSE](LICENSE).

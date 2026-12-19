@@ -1,0 +1,7 @@
+# Flash de 16 Mo : une seule application (pas de mise à jour OTA) et le reste
+# pour LittleFS, qui doit pouvoir contenir deux médias pendant un téléchargement.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x5000
+factory,  app,  factory, 0x10000,  0x300000
+spiffs,   data, spiffs,  0x310000, 0xCE0000
+coredump, data, coredump,0xFF0000, 0x10000

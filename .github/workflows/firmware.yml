@@ -1,0 +1,45 @@
+name: Firmware
+
+on:
+  push:
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
+  pull_request:
+    paths: ['firmware/**']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('firmware/platformio.ini') }}
+      - name: Installer PlatformIO
+        run: pip install platformio esptool
+      - name: Compiler
+        working-directory: firmware
+        run: |
+          set -o pipefail
+          if ! pio run 2>&1 | tee build.log; then
+            # Remonte les erreurs du compilateur en annotations lisibles sur GitHub.
+            grep -E ': (fatal )?error: ' build.log | head -30 | \
+              sed -E 's#^([^:]+):([0-9]+):([0-9]+): (fatal )?error: (.*)$#::error file=firmware/\1,line=\2,col=\3::\5#'
+            exit 1
+          fi
+      - name: Image complète à flasher en une fois
+        working-directory: firmware/.pio/build/tdisplay-s3
+        run: |
+          python -m esptool --chip esp32s3 merge_bin -o hairclip-firmware.bin \
+            --flash_mode dio --flash_size 16MB \
+            0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hairclip-firmware
+          path: |
+            firmware/.pio/build/tdisplay-s3/hairclip-firmware.bin
+            firmware/.pio/build/tdisplay-s3/firmware.bin

@@ -1,0 +1,6 @@
+node_modules/
+data/
+.env
+firmware/.pio/
+firmware/.vscode/
+*.log
