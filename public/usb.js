@@ -129,13 +129,21 @@ class HairclipUsb {
     });
   }
 
-  getAsset(hash) {
-    return this.run(async () => {
-      await this.send({ op: 'get', hash });
-      const head = await this.expect('get');
-      const bytes = await this.readBytes(head.size);
-      return bytes.buffer;
-    });
+  // Le média est vérifié par son empreinte : en cas d'octets perdus, on le redemande.
+  async getAsset(hash) {
+    for (let attempt = 0; ; attempt++) {
+      const bytes = await this.run(async () => {
+        await this.send({ op: 'get', hash });
+        const head = await this.expect('get');
+        return this.readBytes(head.size);
+      });
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+      if (hex === hash) return bytes.buffer;
+      if (attempt >= 2) throw new Error('Média abîmé pendant le transfert USB.');
+      this.buf = new Uint8Array(0);
+      await new Promise((r) => setTimeout(r, 300));
+    }
   }
 
   putAsset(bytes, onProgress) {

@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.6.2";
+static const char *FW_VERSION = "0.7.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -999,6 +999,7 @@ static void startDirect() {
 
   if (!routesReady) {
     routesReady = true;
+    web.on("/api/local/status", HTTP_GET, sendLocalStatus);
     web.on("/api/local/scene", HTTP_PUT, handleScene);
     web.on("/api/local/asset", HTTP_POST, handleUploadDone, handleUploadChunk);
     web.on("/api/local/wifi", HTTP_GET, sendWifiState);
@@ -1337,8 +1338,9 @@ void setup() {
   digitalWrite(PIN_POWER_ON, HIGH);
   pinMode(PIN_BTN_BOOT, INPUT_PULLUP);
   pinMode(PIN_BTN_KEY, INPUT_PULLUP);
+  // USB natif via TinyUSB (ARDUINO_USB_MODE=0) : contrôle de flux de bout en bout,
+  // contrairement au port USB-JTAG intégré qui perdait des octets.
   Serial.setRxBufferSize(16384);
-  Serial.setTxBufferSize(16384);
   Serial.setTxTimeoutMs(50);
   Serial.begin(115200);
 
