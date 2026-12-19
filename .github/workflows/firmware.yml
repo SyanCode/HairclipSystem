@@ -2,10 +2,15 @@ name: Firmware
 
 on:
   push:
+    branches: ['**']
     paths: ['firmware/**', '.github/workflows/firmware.yml']
+    tags: ['v*']
   pull_request:
     paths: ['firmware/**']
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -37,9 +42,24 @@ jobs:
           python -m esptool --chip esp32s3 merge_bin -o hairclip-firmware.bin \
             --flash_mode dio --flash_size 16MB \
             0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: hairclip-firmware
           path: |
+            firmware/.pio/build/tdisplay-s3/hairclip-firmware.bin
+            firmware/.pio/build/tdisplay-s3/firmware.bin
+      - name: Publier la release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Firmware ${{ github.ref_name }}
+          body: |
+            Firmware Hairclip pour LilyGO T-Display-S3 (16 Mo flash, 8 Mo PSRAM).
+
+            **hairclip-firmware.bin** : image complète à flasher à l'adresse `0x0`, par exemple depuis Chrome sur https://esp.huhn.me.
+            **firmware.bin** : l'application seule (adresse `0x10000`), pour qui flashe déjà avec PlatformIO ou esptool.
+
+            Instructions complètes dans le README.
+          files: |
             firmware/.pio/build/tdisplay-s3/hairclip-firmware.bin
             firmware/.pio/build/tdisplay-s3/firmware.bin

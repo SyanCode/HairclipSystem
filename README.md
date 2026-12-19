@@ -70,9 +70,12 @@ pio run -t upload
 pio device monitor   # journal série, facultatif
 ```
 
-Chaque push compile aussi le firmware sur GitHub Actions. L'onglet **Actions** fournit
-`hairclip-firmware.bin`, une image complète à flasher à l'adresse `0x0`, par exemple avec
-[ESP Web Tools](https://esp.huhn.me/) depuis Chrome, sans rien installer.
+Sans rien installer : télécharge `hairclip-firmware.bin` dans les
+[Releases](https://github.com/SyanCode/HairclipSystem/releases/latest), puis flashe-le à l'adresse
+`0x0` depuis Chrome ou Edge sur [esp.huhn.me](https://esp.huhn.me/) (Connect → choisir le port →
+fichier à `0x0` → Program), et appuie sur `RST`.
+
+Chaque push compile aussi le firmware sur GitHub Actions ; pousser un tag `v*` publie une release.
 
 Si la carte n'apparaît pas en USB : maintiens `BOOT`, appuie sur `RST`, relâche `BOOT`, puis
 relance le flash.
