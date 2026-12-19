@@ -22,7 +22,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.2.0";
+static const char *FW_VERSION = "0.2.1";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -510,8 +510,13 @@ static void netTask(void *) {
         while (!syncRequested && !portalRequested) delay(100);
         syncRequested = false;
       }
+    } else if (code == 401) {
+      // Le serveur ne connaît plus cette barrette (données perdues, nouveau serveur) :
+      // on se réannonce, ce qui la réenregistre avec la même clé.
+      helloDone = false;
+      delay(5000);
     } else {
-      delay(code == 401 ? 60000 : 3000);
+      delay(3000);
     }
   }
 }
