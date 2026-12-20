@@ -129,6 +129,11 @@ une minute de feux d'artifice salue le passage à zéro. La barrette se met à l
 Chaque apparence peut avoir un **cadre** animé (néon, Noël, doré, guirlande, pixel art, cœurs,
 pellicule, arc-en-ciel), et le passage d'une apparence à l'autre une **transition** (fondu, glisser,
 rideau, stores, damier, cercle, glitch, flash blanc, ou au hasard).
+**Bluetooth** : le site peut aussi se relier à la barrette en Bluetooth (Chrome ou Edge sur ordinateur
+et Android ; sur iPhone, l'appli Bluefy, car Safari ne le permet pas). Mêmes possibilités qu'en USB, sans
+fil ni Wi-Fi. Un téléphone déjà associé se connecte avec la clé de la barrette ; un nouveau doit être
+accepté avec `BOOT` sur la barrette, et il est alors associé.
+
 **Batterie** : une jauge en haut à droite de l'écran (seulement quand elle est faible, toujours, ou
 jamais : réglable dans le menu ou sur le site), et sur le site. Le pourcentage suit la courbe de décharge
 d'une LiPo. Vide, la barrette prévient puis s'éteint pour protéger la batterie.

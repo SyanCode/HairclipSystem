@@ -32,6 +32,13 @@
         </ol>
         <p class="pair-note">Barrette pas encore sur ton Wi-Fi ? Choisis plutôt « Wi-Fi direct » dans son menu et scanne les deux QR.</p>
 
+        <div id="blePair" class="usb-box" hidden>
+          <p><strong>Barrette à côté de toi ?</strong> Relie-la en Bluetooth, sans Wi-Fi ni câble. Elle te demandera d’appuyer sur BOOT.</p>
+          <button type="button" id="blePairBtn" class="primary">Relier en Bluetooth</button>
+          <p id="bleErr" class="error" role="alert"></p>
+        </div>
+        <p id="bleIos" class="pair-note" hidden>Bluetooth : sur iPhone, Safari ne sait pas le faire. Ouvre cette page dans l’appli gratuite Bluefy.</p>
+
         <div id="usbPair" class="usb-box" hidden>
           <p><strong>Branchée à cet ordinateur ?</strong> Modifie-la par le câble, sans Wi-Fi.</p>
           <button type="button" id="usbPairBtn" class="primary">Brancher en USB</button>
@@ -253,6 +260,7 @@
         </div>
 
         <p id="usbLine" class="forget" hidden><button type="button" id="usbConnect" class="link">Modifier par câble USB</button></p>
+        <p id="bleLine" class="forget" hidden><button type="button" id="bleConnect" class="link">Modifier en Bluetooth</button></p>
         <p class="forget"><button type="button" id="forget" class="link">Oublier cette barrette sur cet appareil</button></p>
       </div>
     </section>
@@ -281,6 +289,7 @@
 
   <script src="/gif.js"></script>
   <script src="/usb.js"></script>
+  <script src="/ble.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

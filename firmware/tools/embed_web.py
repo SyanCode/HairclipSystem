@@ -10,6 +10,7 @@ FILES = [
     ("/app.js", "app.js", "text/javascript; charset=utf-8"),
     ("/gif.js", "gif.js", "text/javascript; charset=utf-8"),
     ("/usb.js", "usb.js", "text/javascript; charset=utf-8"),
+    ("/ble.js", "ble.js", "text/javascript; charset=utf-8"),
     ("/style.css", "style.css", "text/css; charset=utf-8"),
     ("/favicon.svg", "favicon.svg", "image/svg+xml"),
     ("/mentions-legales", "mentions-legales.html", "text/html; charset=utf-8"),

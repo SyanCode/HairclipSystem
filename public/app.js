@@ -1418,7 +1418,7 @@ function showStatus(st) {
   const first = !lastStatus;
   lastStatus = st;
   if (Array.isArray(st.log)) {
-    const src = st.usb ? 'par USB' : st.local ? 'en Wi-Fi direct' : st.logAt ? `reçu par le serveur il y a ${ago(st.logAt)}` : 'serveur';
+    const src = st.ble ? 'par Bluetooth' : st.usb ? 'par USB' : st.local ? 'en Wi-Fi direct' : st.logAt ? `reçu par le serveur il y a ${ago(st.logAt)}` : 'serveur';
     deviceLog = { lines: st.log, source: src };
   } else if (!st.usb && !st.local) {
     deviceLog = { lines: [], source: `Le firmware ${st.fw || 'de la barrette'} n’envoie pas encore de journal (v0.9.1 ou plus).` };
@@ -1427,7 +1427,7 @@ function showStatus(st) {
   renderJournal();
   $('status').hidden = false;
   $('statusDot').classList.toggle('on', st.online);
-  $('statusText').textContent = st.usb ? 'en USB' : st.local ? 'en direct' : st.online ? 'en ligne' : `hors ligne · ${ago(st.lastSeen)}`;
+  $('statusText').textContent = st.ble ? 'en Bluetooth' : st.usb ? 'en USB' : st.local ? 'en direct' : st.online ? 'en ligne' : `hors ligne · ${ago(st.lastSeen)}`;
   showBattery(st);
 }
 
@@ -1583,6 +1583,40 @@ function startEditor() {
   setInterval(refreshStatus, 10000);
 }
 
+// Bluetooth : mêmes commandes que l'USB. Un téléphone pas encore associé l'est en sortant,
+// grâce au lien d'association que la barrette renvoie une fois BOOT appuyé.
+async function connectBle() {
+  const link = new HairclipBle();
+  link.onLog = logLine;
+  link.onDisconnect = () => {
+    usb = null;
+    setMsg('Bluetooth coupé.', true);
+    $('bleConnect').textContent = 'Modifier en Bluetooth';
+  };
+  let st;
+  try {
+    st = await link.connect(device ? device.token : '');
+  } catch (err) {
+    const msg = err.name === 'NotFoundError' ? '' : err.message || 'Connexion Bluetooth impossible.';
+    if (msg) setMsg(msg, true);
+    $('bleErr').textContent = msg;
+    link.close();
+    return;
+  }
+  if (!device && st.pair) {
+    const [id, token] = st.pair.split('-');
+    if (id && token) {
+      device = { id, token };
+      localStorage.setItem('hairclip.device', JSON.stringify(device));
+      logLine(`Bluetooth : ce téléphone est maintenant associé à ${id}`);
+    }
+  }
+  usb = link;
+  $('bleConnect').textContent = 'Connectée en Bluetooth';
+  setMsg('Barrette reliée en Bluetooth : tes changements passent sans fil, sans Wi-Fi.');
+  startEditor();
+}
+
 async function connectUsb() {
   const link = new HairclipUsb();
   link.onLog = logLine;
@@ -1617,6 +1651,16 @@ function start() {
     $('usbPairBtn').addEventListener('click', connectUsb);
     $('usbLine').hidden = false;
     $('usbConnect').addEventListener('click', () => { if (!usb) connectUsb(); });
+  }
+  if (!LOCAL && window.HairclipBle) {
+    if (HairclipBle.supported()) {
+      $('blePair').hidden = false;
+      $('blePairBtn').addEventListener('click', connectBle);
+      $('bleLine').hidden = false;
+      $('bleConnect').addEventListener('click', () => { if (!usb) connectBle(); });
+    } else if (/iPhone|iPad/.test(navigator.userAgent)) {
+      $('bleIos').hidden = false;
+    }
   }
   if (!device) {
     showPairing();

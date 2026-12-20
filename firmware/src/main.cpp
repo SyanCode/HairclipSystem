@@ -20,6 +20,8 @@
 #include "driver/gpio.h"
 #include "mbedtls/sha256.h"
 #include <time.h>
+#include <NimBLEDevice.h>
+#include <freertos/stream_buffer.h>
 #include <climits>
 #include <sys/time.h>
 #include "web_files.h"  // webapp embarquée (générée par tools/embed_web.py)
@@ -28,7 +30,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.15.2";
+static const char *FW_VERSION = "0.16.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -1283,6 +1285,100 @@ static void localTask(void *) {
   }
 }
 
+
+// ---------------------------------------------------------------- Bluetooth
+//
+// Service « UART » BLE standard (Nordic) : un flux d'octets dans chaque sens, comme le câble USB.
+// Les mêmes commandes passent dessus. Le site s'y connecte avec Web Bluetooth (Chrome, Edge,
+// Android ; sur iPhone, l'appli Bluefy).
+//
+// Sécurité : à portée de quelques mètres, n'importe qui pourrait se connecter. Une session
+// Bluetooth doit donc s'ouvrir par « auth » : avec la clé de la barrette (téléphone déjà associé),
+// ou par un appui sur BOOT quand la barrette demande « Accepter ce téléphone ? ».
+
+static const char *BLE_SERVICE = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E";
+static const char *BLE_RX = "6E400002-B5A3-F393-E0A9-E50E24DCCA9E";  // le téléphone écrit
+static const char *BLE_TX = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E";  // la barrette notifie
+
+class BleStream : public Stream {
+ public:
+  StreamBufferHandle_t rx = nullptr;
+  NimBLECharacteristic *tx = nullptr;
+  volatile bool connected = false;
+  volatile uint16_t mtu = 23;
+
+  void begin() { rx = xStreamBufferCreate(20480, 1); }
+  int available() override { return rx ? xStreamBufferBytesAvailable(rx) : 0; }
+  int read() override {
+    uint8_t c;
+    return rx && xStreamBufferReceive(rx, &c, 1, 0) == 1 ? c : -1;
+  }
+  int peek() override { return -1; }
+  size_t readBytes(uint8_t *buf, size_t n) { return rx ? xStreamBufferReceive(rx, buf, n, 0) : 0; }
+  size_t readBytes(char *buf, size_t n) override { return readBytes((uint8_t *)buf, n); }
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *p, size_t n) override {
+    if (!connected || !tx) return 0;
+    size_t chunk = max(20, mtu - 3), sent = 0;
+    while (sent < n && connected) {
+      size_t k = min(chunk, n - sent);
+      tx->setValue(p + sent, k);
+      tx->notify();
+      sent += k;
+      delay(4);  // laisse la pile Bluetooth vider ses tampons
+    }
+    return sent;
+  }
+  void flush() override {}
+};
+static BleStream bleLink;
+static volatile bool bleAuthed = false;
+static volatile int blePrompt = 0;  // 0 rien, 1 la barrette demande, 2 accepté, 3 refusé
+
+class BleServerCb : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer *, ble_gap_conn_desc *) override {
+    bleLink.connected = true;
+    bleAuthed = false;
+    xStreamBufferReset(bleLink.rx);
+    hcLog("Bluetooth : téléphone connecté");
+  }
+  void onDisconnect(NimBLEServer *) override {
+    bleLink.connected = false;
+    bleAuthed = false;
+    bleLink.mtu = 23;
+    hcLog("Bluetooth : déconnecté");
+    NimBLEDevice::startAdvertising();
+  }
+  void onMTUChange(uint16_t mtu, ble_gap_conn_desc *) override { bleLink.mtu = mtu; }
+};
+
+class BleRxCb : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic *c) override {
+    std::string v = c->getValue();
+    // Bloque si le tampon est plein : la réponse à l'écriture attend, le téléphone ralentit.
+    xStreamBufferSend(bleLink.rx, v.data(), v.size(), pdMS_TO_TICKS(3000));
+  }
+};
+
+static void bleBegin() {
+  bleLink.begin();
+  String name = "Hairclip-" + deviceId.substring(deviceId.length() - 4);
+  NimBLEDevice::init(name.c_str());
+  NimBLEDevice::setMTU(247);
+  NimBLEServer *server = NimBLEDevice::createServer();
+  server->setCallbacks(new BleServerCb());
+  NimBLEService *svc = server->createService(BLE_SERVICE);
+  NimBLECharacteristic *rx = svc->createCharacteristic(BLE_RX, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  rx->setCallbacks(new BleRxCb());
+  bleLink.tx = svc->createCharacteristic(BLE_TX, NIMBLE_PROPERTY::NOTIFY);
+  svc->start();
+  NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
+  adv->addServiceUUID(BLE_SERVICE);
+  adv->setScanResponse(true);
+  adv->start();
+  hcLog("Bluetooth : visible sous le nom " + name);
+}
+
 // ---------------------------------------------------------------- USB
 //
 // Depuis un ordinateur (Chrome/Edge, Web Serial), le site parle à la barrette par le
@@ -1290,10 +1386,14 @@ static void localTask(void *) {
 // par « @ ». Les octets d'un média suivent sa commande, par blocs de 16 Ko confirmés.
 
 // Écrit tout, quitte à attendre : un octet perdu casse le JSON ou le média.
+// Lien de la commande en cours : le câble USB ou le Bluetooth (mêmes commandes, un verrou).
+static Stream *cmdLink = &Serial;
+static SemaphoreHandle_t linkMutex = nullptr;
+
 static bool usbWriteAll(const uint8_t *p, size_t n) {
   uint32_t last = millis();
   while (n) {
-    size_t w = Serial.write(p, min(n, (size_t)256));
+    size_t w = cmdLink->write(p, min(n, (size_t)256));
     if (w) {
       p += w;
       n -= w;
@@ -1328,9 +1428,10 @@ static bool usbRead(uint8_t *buf, size_t n) {
   size_t got = 0;
   uint32_t last = millis();
   while (got < n) {
-    int avail = Serial.available();
+    int avail = cmdLink->available();
     if (avail > 0) {
-      got += Serial.readBytes(buf + got, min((size_t)avail, n - got));
+      size_t k = min((size_t)avail, n - got);
+      got += cmdLink == &bleLink ? bleLink.readBytes(buf + got, k) : Serial.readBytes(buf + got, k);
       last = millis();
     } else if (millis() - last > 10000) {
       return false;
@@ -1421,6 +1522,27 @@ static void usbHandle(const String &line) {
   if (deserializeJson(cmd, line)) return;  // bruit sur la ligne : ignoré
   String op = String(cmd["op"] | "");
 
+  // Bluetooth : rien ne passe avant l'autorisation (clé de la barrette, ou BOOT sur la barrette).
+  if (cmdLink == &bleLink && !bleAuthed) {
+    if (op != "auth") return usbError(op.c_str(), "Connexion Bluetooth pas encore autorisée.");
+    String given = String(cmd["token"] | "");
+    if (given.length() && given == token) {
+      bleAuthed = true;
+    } else {
+      blePrompt = 1;  // la barrette demande, l'écran l'affiche
+      hcLog("Bluetooth : nouveau téléphone, en attente de BOOT");
+      for (uint32_t t0 = millis(); blePrompt == 1 && millis() - t0 < 20000;) delay(50);
+      bleAuthed = blePrompt == 2;
+      blePrompt = 0;
+      hcLog(bleAuthed ? "Bluetooth : téléphone accepté" : "Bluetooth : téléphone refusé");
+    }
+    if (!bleAuthed) return usbError("auth", "Refusé sur la barrette (ou pas de réponse en 20 s).");
+    JsonDocument d;
+    d["op"] = "auth";
+    d["ok"] = true;
+    return usbReply(d);
+  }
+
   if (op == "status") {
     clockHint(cmd["now"]);  // le site donne l'heure dès qu'il se connecte
     JsonDocument d;
@@ -1428,6 +1550,7 @@ static void usbHandle(const String &line) {
     d["op"] = "status";
     d["local"] = false;
     d["usb"] = true;
+    d["ble"] = cmdLink == &bleLink;
     return usbReply(d);
   }
   if (op == "get") {
@@ -1470,27 +1593,39 @@ static void usbHandle(const String &line) {
     d["ok"] = true;
     d["local"] = false;
     d["usb"] = true;
+    d["ble"] = cmdLink == &bleLink;
     return usbReply(d);
   }
   usbError("error", "Commande inconnue.");
 }
 
-static void usbTask(void *) {
+// Lit les commandes d'un lien (USB ou Bluetooth), ligne par ligne.
+static void linkLoop(Stream *src) {
   String line;
   for (;;) {
-    while (Serial.available() > 0) {
-      char c = Serial.read();
+    while (src->available() > 0) {
+      int c = src->read();
+      if (c < 0) break;
       if (c == '\n') {
         line.trim();
-        if (line.length()) usbHandle(line);
+        if (line.length()) {
+          xSemaphoreTake(linkMutex, portMAX_DELAY);
+          cmdLink = src;
+          usbHandle(line);
+          cmdLink = &Serial;
+          xSemaphoreGive(linkMutex);
+        }
         line = "";
       } else if (line.length() < 2048) {
-        line += c;
+        line += (char)c;
       }
     }
     delay(5);
   }
 }
+
+static void usbTask(void *) { linkLoop(&Serial); }
+static void bleTask(void *) { linkLoop(&bleLink); }
 
 // ---------------------------------------------------------------- boutons
 
@@ -1861,7 +1996,10 @@ void setup() {
 
   xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(localTask, "local", 12288, nullptr, 1, nullptr, 0);
+  linkMutex = xSemaphoreCreateMutex();
   xTaskCreatePinnedToCore(usbTask, "usb", 8192, nullptr, 1, nullptr, 0);
+  bleBegin();
+  xTaskCreatePinnedToCore(bleTask, "ble", 8192, nullptr, 1, nullptr, 0);
 }
 
 
@@ -2513,6 +2651,29 @@ void loop() {
   int key = readButton(btnKey);
   // IO14 maintenu 3 s : éteint, où qu'on soit.
   if (key == 2) powerOff();
+
+  // Un téléphone demande à se connecter en Bluetooth : BOOT accepte, IO14 refuse.
+  if (blePrompt == 1) {
+    if (boot == 1) blePrompt = 2;
+    else if (key == 1) blePrompt = 3;
+    else {
+      spr.fillSprite(TFT_BLACK);
+      spr.setTextDatum(TL_DATUM);
+      spr.setFreeFont(&FreeSansBold12pt7b);
+      spr.setTextColor(TFT_WHITE);
+      spr.drawString("Accepter ce", 18, 22);
+      spr.drawString("telephone ?", 18, 50);
+      spr.setFreeFont(&FreeSans9pt7b);
+      spr.setTextColor(spr.color565(150, 146, 140));
+      spr.drawString("Il veut se connecter en Bluetooth.", 18, 88);
+      spr.setTextColor(TFT_WHITE);
+      spr.drawString("BOOT : accepter   IO14 : refuser", 18, 124);
+      if ((millis() / 500) % 2) spr.fillCircle(SCREEN_W - 22, 30, 6, spr.color565(60, 130, 255));
+      spr.pushSprite(0, 0);
+      delay(16);
+      return;
+    }
+  }
 
   if (introOpen) {
     if (key == 1) introNext();
