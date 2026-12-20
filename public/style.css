@@ -219,6 +219,15 @@ button:disabled { opacity: 0.5; cursor: default; }
 .foot { padding-top: 18px; padding-bottom: 28px; font-size: 13px; color: var(--muted); text-align: center; }
 .foot a { color: inherit; }
 
+/* Pages légales */
+a.brand { display: block; color: inherit; text-decoration: none; }
+.legal h1 { font-size: 24px; margin: 8px 0 16px; }
+.legal h2 { font-size: 17px; margin: 24px 0 8px; }
+.legal p, .legal ul { margin: 0 0 12px; }
+.legal ul { padding-left: 20px; }
+.legal li { margin-bottom: 4px; }
+.legal a { color: var(--ink); }
+
 /* Apparences */
 .slides-bar { display: flex; gap: 8px; align-items: center; margin: 4px 0 10px; }
 .slide-tabs { display: flex; gap: 6px; flex: 1; overflow-x: auto; }
