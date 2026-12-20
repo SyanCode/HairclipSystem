@@ -28,7 +28,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.15.0";
+static const char *FW_VERSION = "0.15.1";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -2658,7 +2658,9 @@ void loop() {
     spr.fillRect(0, SCREEN_H - 4, SCREEN_W * pct / 100, 4, TFT_RED);
   }
 
-  if (transKind && now - transAt < TRANS_MS) transitionApply((now - transAt) / (float)TRANS_MS);
+  // millis() et non « now » : la transition a pu démarrer après le début de cette image.
+  uint32_t tNow = millis();
+  if (transKind && (int32_t)(tNow - transAt) < (int32_t)TRANS_MS) transitionApply(constrain((int32_t)(tNow - transAt), 0, (int32_t)TRANS_MS) / (float)TRANS_MS);
   else transKind = 0;
   drawBatteryGauge(now);
   checkBatteryEmpty();
