@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.9.2";
+static const char *FW_VERSION = "0.10.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -56,6 +56,7 @@ volatile bool apRequested = false;     // bouton -> local : allumer le Wi-Fi de 
 volatile bool apActive = false;
 volatile bool apStopRequested = false;
 volatile int directPage = -1;          // écran QR : -1 caché, 0 Wi-Fi direct, 1 adresse, 2 appairage
+static void introStart();  // présentation (définie plus bas, avec l'affichage)
 volatile int downloadPct = -1;         // -1 : pas de téléchargement en cours
 volatile bool wifiOnline = false;
 volatile uint32_t lastServerOk = 0;
@@ -1457,10 +1458,10 @@ static void checkWakeHold() {
 // BOOT ouvre le menu. Dedans : IO14 passe à la ligne suivante, BOOT choisit.
 // Il se ferme seul après 10 s sans appui.
 
-enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_AUTO, M_FLIP, M_DIRECT, M_INFO, M_OFF, M_CLOSE, M_COUNT };
+enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_AUTO, M_FLIP, M_DIRECT, M_INFO, M_INTRO, M_OFF, M_CLOSE, M_COUNT };
 static const char *MENU_LABELS[M_COUNT] = {
   "Apparence", "Associer un telephone", "Luminosite", "Changement auto", "Retourner l'ecran",
-  "Wi-Fi direct", "Infos", "Eteindre", "Fermer",
+  "Wi-Fi direct", "Infos", "Presentation", "Eteindre", "Fermer",
 };
 static const int BRIGHT_STEPS[] = {20, 40, 60, 80, 100};
 static const int AUTO_STEPS[] = {0, 5, 10, 30, 60, 300};
@@ -1610,6 +1611,10 @@ static bool menuSelect() {
     case M_INFO:
       infoOpen = true;
       break;
+    case M_INTRO:
+      menuOpen = false;
+      introStart();
+      break;
     case M_OFF:
       powerOff();
       break;
@@ -1687,8 +1692,9 @@ void setup() {
   bool hasNetworks = prefs.getInt("ns", 0) > 0;
   prefs.end();
   if (!hasNetworks && !LittleFS.exists("/scene.json")) {
+    // Premier allumage : la présentation, puis le Wi-Fi direct (allumé pendant ce temps).
     apRequested = true;
-    directPage = 0;
+    introStart();
   }
 
   logMutex = xSemaphoreCreateMutex();
@@ -1699,6 +1705,194 @@ void setup() {
   xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(localTask, "local", 12288, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(usbTask, "usb", 8192, nullptr, 1, nullptr, 0);
+}
+
+
+// ---------------------------------------------------------------- présentation
+//
+// Au premier allumage (le déballage), la barrette se présente : ce qu'elle est, ce qu'elle
+// sait faire, ses boutons, sa batterie. Puis elle enchaîne sur le QR pour la configurer.
+// IO14 : écran suivant · BOOT : passer. Rejouable depuis le menu (« Presentation »).
+
+static bool introOpen = false;
+static int introStep = 0;
+static uint32_t introAt = 0;
+static const int INTRO_STEPS = 7;
+static const uint32_t INTRO_MS[INTRO_STEPS] = {3400, 3600, 5200, 4600, 5600, 4600, 15000};
+
+static bool hasSavedNetworks() {
+  Preferences p;
+  p.begin("hc", true);
+  bool has = p.getInt("ns", 0) > 0;
+  p.end();
+  return has;
+}
+
+static bool introHasNet = false;  // lu une fois au début : pas d'accès mémoire à chaque image
+
+static void introStart() {
+  introHasNet = hasSavedNetworks();
+  introOpen = true;
+  introStep = 0;
+  introAt = millis();
+}
+
+// Fin de la présentation : on enchaîne sur la connexion du téléphone.
+static void introFinish() {
+  introOpen = false;
+  if (hasSavedNetworks()) {
+    directPage = 2;  // QR d'association au site
+  } else {
+    apRequested = true;  // Wi-Fi direct, puis ses deux QR
+    directPage = 0;
+    syncRequested = true;
+  }
+}
+
+static void introNext() {
+  if (++introStep >= INTRO_STEPS) introFinish();
+  else introAt = millis();
+}
+
+static float ease(uint32_t t, uint32_t from, uint32_t len) {
+  if (t <= from) return 0;
+  float e = min(1.0f, (t - from) / (float)len);
+  return 1 - (1 - e) * (1 - e) * (1 - e);
+}
+
+static uint16_t fade(uint16_t c, float a) { return spr.alphaBlend((uint8_t)(constrain(a, 0.0f, 1.0f) * 255), c, TFT_BLACK); }
+
+static void introText(const char *txt, int x, int y, const GFXfont *f, uint16_t c, float a, uint8_t datum = TL_DATUM) {
+  if (a <= 0.01f) return;
+  spr.setFreeFont(f);
+  spr.setTextDatum(datum);
+  spr.setTextColor(fade(c, a));
+  spr.drawString(txt, x, y);
+}
+
+static void introKey(int x, int y, const char *label, bool pressed, uint16_t acc) {
+  spr.fillRoundRect(x, y + (pressed ? 3 : 0), 64, 28, 7, pressed ? acc : spr.color565(40, 40, 40));
+  if (!pressed) spr.fillRoundRect(x, y + 25, 64, 6, 3, spr.color565(20, 20, 20));
+  spr.setTextFont(2);
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TFT_WHITE);
+  spr.drawString(label, x + 32, y + 14 + (pressed ? 3 : 0));
+}
+
+static void drawIntro() {
+  const uint16_t ACC = spr.color565(255, 92, 40);
+  const uint16_t MUTED = spr.color565(150, 146, 140);
+  uint32_t t = millis() - introAt;
+  spr.fillSprite(TFT_BLACK);
+
+  switch (introStep) {
+    case 0: {  // le paquet s'ouvre
+      float lid = ease(t, 700, 600);
+      float out = ease(t, 1500, 500);
+      int bx = 112, by = 92 + (int)(out * 90);
+      spr.fillRoundRect(bx, by, 96, 62, 6, spr.color565(150, 40, 20));
+      spr.fillRect(bx + 43, by, 10, 62, TFT_WHITE);
+      int ly = 76 - (int)(lid * 120) + (int)(out * 90);
+      spr.fillRoundRect(bx - 6, ly, 108, 20, 5, ACC);
+      spr.fillRect(bx + 43, ly, 10, 20, TFT_WHITE);
+      if (t > 750 && t < 2600) {  // confettis
+        float k = (t - 750) / 1000.0f;
+        for (int i = 0; i < 18; i++) {
+          float ang = -1.4f + i * 0.165f;
+          float v = 95 + (i * 37) % 60;
+          int x = 160 + (int)(cosf(ang - 1.57f) * v * k * 1.6f);
+          int y = 92 + (int)(sinf(ang - 1.57f) * v * k + 70 * k * k);
+          uint16_t c = i % 3 == 0 ? ACC : i % 3 == 1 ? TFT_WHITE : spr.color565(255, 200, 60);
+          spr.fillRect(x, y, 4, 4, c);
+        }
+      }
+      introText("Surprise.", 160, 70, &FreeSansBold24pt7b, TFT_WHITE, ease(t, 1500, 500), MC_DATUM);
+      break;
+    }
+    case 1: {  // ce que c'est
+      float a = ease(t, 0, 600);
+      int dx = (int)((1 - a) * 40);
+      introText("C'est une barrette,", 22 + dx, 40, &FreeSansBold18pt7b, TFT_WHITE, a);
+      introText("avec un vrai ecran.", 22 + dx, 80, &FreeSansBold18pt7b, ACC, ease(t, 500, 600));
+      spr.fillRect(24, 128, (int)(ease(t, 900, 700) * 120), 4, ACC);
+      break;
+    }
+    case 2: {  // démonstration : un texte qui défile sur des fonds qui changent
+      static const uint16_t BGS[3] = {TFT_BLACK, 0xF8A3, 0x18AE};
+      uint16_t bg = BGS[(t / 1700) % 3];
+      spr.fillSprite(bg);
+      spr.setFreeFont(&FreeSansBold24pt7b);
+      spr.setTextDatum(ML_DATUM);
+      spr.setTextColor(TFT_WHITE);
+      const char *demo = "ask me about my hair clip";
+      int w = spr.textWidth(demo);
+      int x = SCREEN_W - (int)(t * 0.16f) % (w + SCREEN_W);
+      spr.drawString(demo, x, 70);
+      spr.fillRoundRect(14, 120, 240, 26, 13, TFT_BLACK);
+      spr.setTextFont(2);
+      spr.setTextDatum(ML_DATUM);
+      spr.setTextColor(TFT_WHITE);
+      spr.drawString("Texte, photo, GIF ou video.", 28, 133);
+      break;
+    }
+    case 3: {  // tout se change depuis le téléphone
+      float a = ease(t, 0, 500);
+      spr.drawRoundRect(30, 30, 46, 86, 8, fade(TFT_WHITE, a));
+      spr.fillRoundRect(36, 38, 34, 66, 4, fade(spr.color565(50, 50, 50), a));
+      spr.fillRect(46, 108, 14, 3, fade(TFT_WHITE, a));
+      for (int i = 0; i < 4; i++) {  // ce qui part du téléphone vers la barrette
+        int px = 84 + (int)((t / 6 + i * 22) % 88);
+        spr.fillRect(px, 70, 6, 6, fade(ACC, a * (1 - (px - 84) / 88.0f)));
+      }
+      introText("Tout se change", 180, 38, &FreeSansBold12pt7b, TFT_WHITE, a);
+      introText("depuis ton", 180, 64, &FreeSansBold12pt7b, TFT_WHITE, ease(t, 250, 500));
+      introText("telephone.", 180, 90, &FreeSansBold12pt7b, ACC, ease(t, 500, 500));
+      introText("Sans appli, sans compte.", 30, 128, &FreeSans9pt7b, MUTED, ease(t, 1000, 600));
+      break;
+    }
+    case 4: {  // les boutons
+      bool p14 = (t / 900) % 2 == 0;
+      introKey(22, 26, "IO14", p14, ACC);
+      introKey(22, 72, "BOOT", !p14, ACC);
+      introText("Apparence suivante", 100, 30, &FreeSansBold12pt7b, p14 ? TFT_WHITE : MUTED, 1);
+      introText("Ouvrir le menu", 100, 76, &FreeSansBold12pt7b, p14 ? MUTED : TFT_WHITE, 1);
+      introText("IO14 maintenu 3 s : eteindre.", 22, 122, &FreeSans9pt7b, MUTED, ease(t, 600, 600));
+      break;
+    }
+    case 5: {  // la batterie
+      int fill = (int)(((t % 2400) / 2400.0f) * 64);
+      spr.drawRoundRect(26, 46, 76, 40, 6, TFT_WHITE);
+      spr.fillRect(102, 58, 5, 16, TFT_WHITE);
+      spr.fillRect(32, 52, fill, 28, fill > 50 ? spr.color565(80, 200, 110) : ACC);
+      introText("Recharge en USB-C.", 124, 44, &FreeSansBold12pt7b, TFT_WHITE, ease(t, 0, 500));
+      introText("Eteinte, elle ne", 124, 76, &FreeSans9pt7b, MUTED, ease(t, 400, 500));
+      introText("consomme rien.", 124, 96, &FreeSans9pt7b, MUTED, ease(t, 400, 500));
+      introText("Rallumer : IO14 maintenu 1,5 s.", 26, 126, &FreeSans9pt7b, TFT_WHITE, ease(t, 900, 500));
+      break;
+    }
+    case 6: {  // on commence
+      introText("On commence ?", 160, 58, &FreeSansBold24pt7b, TFT_WHITE, ease(t, 0, 500), MC_DATUM);
+      float pulse = 0.55f + 0.45f * sinf(t / 260.0f);
+      introKey(40, 100, "BOOT", false, ACC);
+      spr.drawRoundRect(37, 97, 70, 37, 9, fade(ACC, pulse));
+      introText(introHasNet ? "associer ton telephone" : "la relier a ton telephone", 118, 106, &FreeSans9pt7b, TFT_WHITE,
+                ease(t, 300, 500));
+      break;
+    }
+  }
+
+  // Bas de l'écran : où on en est, et quoi faire.
+  for (int i = 0; i < INTRO_STEPS; i++) {
+    int x = SCREEN_W - 14 - (INTRO_STEPS - i) * 12;
+    if (i == introStep) spr.fillRoundRect(x - 4, 158, 14, 5, 2, ACC);
+    else spr.fillRoundRect(x, 158, 5, 5, 2, i < introStep ? MUTED : spr.color565(60, 60, 60));
+  }
+  if (introStep < INTRO_STEPS - 1) {
+    spr.setTextFont(1);
+    spr.setTextDatum(BL_DATUM);
+    spr.setTextColor(spr.color565(110, 106, 100));
+    spr.drawString("IO14 suite  BOOT passer", 12, 166);
+  }
 }
 
 // ---------------------------------------------------------------- affichage
@@ -1724,6 +1918,21 @@ void loop() {
   int key = readButton(btnKey);
   // IO14 maintenu 3 s : éteint, où qu'on soit.
   if (key == 2) powerOff();
+
+  if (introOpen) {
+    if (key == 1) introNext();
+    else if (boot == 1) {
+      // BOOT passe la présentation ; sur le dernier écran, il lance la connexion.
+      introFinish();
+    } else if (millis() - introAt > INTRO_MS[introStep]) introNext();
+    if (introOpen) {
+      drawIntro();
+      spr.pushSprite(0, 0);
+      lastTick = millis();
+      delay(16);
+      return;
+    }
+  }
 
   if (directPage >= 0) {
     // Écrans QR du mode direct : BOOT passe au suivant puis ferme, IO14 ferme.

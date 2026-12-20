@@ -120,8 +120,11 @@ le site affiche toujours ce qu'il y a réellement sur la barrette.
 | `BOOT` · GPIO 0 | Ouvre le menu ; dans le menu, choisit la ligne | Coupe le Wi-Fi direct |
 | `IO14` · GPIO 14 | Apparence suivante ; dans le menu, ligne suivante | Éteint la barrette |
 
+Au premier allumage, la barrette se présente en quelques écrans animés (ce qu'elle est, ses
+boutons, sa batterie), puis affiche le QR pour la relier à un téléphone : pratique pour l'offrir.
+
 Le menu donne accès à l'apparence, l'association d'un téléphone (QR code), la luminosité, le changement automatique, le retournement de
-l'écran, le Wi-Fi direct (QR codes), les infos (batterie, réseau, version) et l'extinction. Il se
+l'écran, le Wi-Fi direct (QR codes), les infos (batterie, réseau, version), la présentation et l'extinction. Il se
 ferme seul après 10 s. Les réglages changés ici sont renvoyés au site.
 
 **Éteinte**, la barrette est en veille profonde : écran, son alimentation, rétroéclairage et radio
