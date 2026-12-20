@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.8.1";
+static const char *FW_VERSION = "0.9.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -55,7 +55,7 @@ volatile bool syncRequested = false;   // bouton -> net : se reconnecter mainten
 volatile bool apRequested = false;     // bouton -> local : allumer le Wi-Fi de la barrette
 volatile bool apActive = false;
 volatile bool apStopRequested = false;
-volatile int directPage = -1;          // écran du mode direct : -1 caché, 0 QR Wi-Fi, 1 QR adresse
+volatile int directPage = -1;          // écran QR : -1 caché, 0 Wi-Fi direct, 1 adresse, 2 appairage
 volatile int downloadPct = -1;         // -1 : pas de téléchargement en cours
 volatile bool wifiOnline = false;
 volatile uint32_t lastServerOk = 0;
@@ -184,8 +184,30 @@ static void screenMessage(const char *title, const String &line1, const String &
   tft.drawString(line2, 14, 92);
 }
 
+// Lien qui associe un téléphone à cette barrette, sur le site.
+static String pairUrl() { return String(HC_SERVER) + "/#pair=" + deviceId + "-" + token; }
+
+// Associer un téléphone : un seul QR, le lien d'appairage du site.
+static void screenPair() {
+  tft.fillScreen(TFT_BLACK);
+  drawQr(pairUrl(), 3, 3, 4);
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.setFreeFont(&FreeSansBold9pt7b);
+  tft.drawString("Associer", 184, 14);
+  tft.setTextFont(2);
+  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+  tft.drawString("Scanne avec", 184, 42);
+  tft.drawString("l'appareil photo", 184, 60);
+  tft.drawString("du telephone.", 184, 78);
+  tft.drawString(wifiOnline ? "Ensuite, partout." : "Wi-Fi requis", 184, 104);
+  tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  tft.drawString("Bouton : fermer", 184, 140);
+}
+
 // Mode direct, deux écrans : d'abord rejoindre le Wi-Fi, puis ouvrir l'appli.
 static void screenDirect(int page) {
+  if (page == 2) return screenPair();
   tft.fillScreen(TFT_BLACK);
   if (page == 0) {
     drawQr("WIFI:T:WPA;S:" + apName() + ";P:" + apPassword() + ";;", 6, 6, 4);
@@ -1351,9 +1373,9 @@ static void checkWakeHold() {
 // BOOT ouvre le menu. Dedans : IO14 passe à la ligne suivante, BOOT choisit.
 // Il se ferme seul après 10 s sans appui.
 
-enum MenuItem { M_SLIDE, M_BRIGHT, M_AUTO, M_FLIP, M_DIRECT, M_INFO, M_OFF, M_CLOSE, M_COUNT };
+enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_AUTO, M_FLIP, M_DIRECT, M_INFO, M_OFF, M_CLOSE, M_COUNT };
 static const char *MENU_LABELS[M_COUNT] = {
-  "Apparence", "Luminosite", "Changement auto", "Retourner l'ecran",
+  "Apparence", "Associer un telephone", "Luminosite", "Changement auto", "Retourner l'ecran",
   "Wi-Fi direct", "Infos", "Eteindre", "Fermer",
 };
 static const int BRIGHT_STEPS[] = {20, 40, 60, 80, 100};
@@ -1491,6 +1513,10 @@ static bool menuSelect() {
       tft.setRotation(settings.flip ? 3 : 1);
       saveSettings();
       break;
+    case M_PAIR:
+      menuOpen = false;
+      directPage = 2;
+      break;
     case M_DIRECT:
       menuOpen = false;
       apRequested = true;
@@ -1612,9 +1638,11 @@ void loop() {
 
   if (directPage >= 0) {
     // Écrans QR du mode direct : BOOT passe au suivant puis ferme, IO14 ferme.
-    if (boot == 1) directPage = directPage == 0 ? 1 : -1;
-    if (key == 1) directPage = -1;
-    if (boot == 2) {
+    if (directPage == 2) {
+      if (boot == 1 || key == 1) directPage = -1;
+    } else if (boot == 1) directPage = directPage == 0 ? 1 : -1;
+    if (directPage != 2 && key == 1) directPage = -1;
+    if (directPage != 2 && boot == 2) {
       apStopRequested = true;
       directPage = -1;
     }

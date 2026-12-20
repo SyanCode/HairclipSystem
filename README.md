@@ -90,9 +90,10 @@ ordinateur, **sans application à installer**, sans compte, et même sans intern
 > Si la carte n'apparaît pas : maintiens `BOOT`, appuie sur `RST`, relâche `BOOT`, puis recommence.
 > Une mise à jour du firmware conserve les apparences, les réseaux Wi-Fi et l'appairage.
 
-**2. Se connecter** : la barrette affiche un QR code au premier démarrage. Scanne-le pour rejoindre
-son Wi-Fi, appuie sur `BOOT`, puis scanne le second QR pour ouvrir l'appli. Plus tard, le QR se
-retrouve dans le menu de la barrette (`BOOT`, puis « Wi-Fi direct »).
+**2. Associer son téléphone** : une fois la barrette sur ton Wi-Fi, appuie sur `BOOT`, choisis
+« Associer un téléphone » et scanne le QR avec l'appareil photo. Le site s'ouvre sur ta barrette et le
+téléphone s'en souvient. Sans Wi-Fi, passe par « Wi-Fi direct » : un premier QR pour rejoindre le
+Wi-Fi de la barrette, `BOOT`, puis un second pour ouvrir l'appli.
 
 **3. Personnaliser** : ajoute tes apparences, touche **Envoyer**. C'est affiché.
 
@@ -119,7 +120,7 @@ le site affiche toujours ce qu'il y a réellement sur la barrette.
 | `BOOT` · GPIO 0 | Ouvre le menu ; dans le menu, choisit la ligne | Coupe le Wi-Fi direct |
 | `IO14` · GPIO 14 | Apparence suivante ; dans le menu, ligne suivante | Éteint la barrette |
 
-Le menu donne accès à l'apparence, la luminosité, le changement automatique, le retournement de
+Le menu donne accès à l'apparence, l'association d'un téléphone (QR code), la luminosité, le changement automatique, le retournement de
 l'écran, le Wi-Fi direct (QR codes), les infos (batterie, réseau, version) et l'extinction. Il se
 ferme seul après 10 s. Les réglages changés ici sont renvoyés au site.
 

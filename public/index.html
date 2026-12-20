@@ -24,12 +24,13 @@
     <section id="pair" class="pair" hidden>
       <div class="pair-text">
         <h1>Change l’écran de ta barrette depuis ton téléphone</h1>
-        <p class="lead">Sans appli ni compte. La barrette crée son propre Wi-Fi et sert elle-même cette page.</p>
+        <p class="lead">Sans appli ni compte. Ce téléphone ne connaît pas encore ta barrette : associe-le une fois, il la retrouvera ensuite partout.</p>
 
         <ol class="steps">
-          <li><span>Appuie sur <kbd>BOOT</kbd> et choisis « Wi-Fi direct » : la barrette affiche un QR code.</span></li>
-          <li><span>Scanne-le pour rejoindre son Wi-Fi, puis appuie encore sur <kbd>BOOT</kbd> et scanne le second.</span></li>
+          <li><span>Sur la barrette, appuie sur <kbd>BOOT</kbd> et choisis « Associer un téléphone » : un QR code s’affiche.</span></li>
+          <li><span>Scanne-le avec l’appareil photo. Cette page s’ouvre avec ta barrette, et ce téléphone s’en souvient.</span></li>
         </ol>
+        <p class="pair-note">Barrette pas encore sur ton Wi-Fi ? Choisis plutôt « Wi-Fi direct » dans son menu et scanne les deux QR.</p>
 
         <div id="usbPair" class="usb-box" hidden>
           <p><strong>Branchée à cet ordinateur ?</strong> Modifie-la par le câble, sans Wi-Fi.</p>
@@ -38,7 +39,7 @@
         </div>
 
         <form id="pairForm" class="pair-form">
-          <label for="pairCode">Déjà en Wi-Fi direct ? Colle le lien « Utiliser aussi à distance » pour la modifier d’ici.</label>
+          <label for="pairCode">Pas d’appareil photo ? Colle ici le lien d’association de la barrette.</label>
           <div class="row">
             <input id="pairCode" autocomplete="off" spellcheck="false" placeholder="https://hairclip.sxncorp.fr/#pair=…">
             <button type="submit">Associer</button>

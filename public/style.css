@@ -423,3 +423,5 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+.pair-note { margin-top: 14px; font-size: 14px; color: var(--muted, #9a958c); max-width: 46ch; }
