@@ -147,7 +147,7 @@ function uploadAsset(bytes, onProgress) {
 const MAX_SLIDES = 8;
 
 // Réglages communs à toutes les apparences.
-const settings = { brightness: 80, flip: false, stayOnline: true, autoSwitch: 0, transition: 'none' };
+const settings = { brightness: 80, flip: false, stayOnline: true, autoSwitch: 0, transition: 'none', battery: 'low' };
 
 function newSlide(text = '') {
   return {
@@ -730,6 +730,7 @@ function fillForm() {
   setRadio('kind', sl.kind);
   $('frame').value = sl.frame || 'none';
   $('transition').value = settings.transition;
+  $('batteryShow').value = settings.battery;
   $('clockSeconds').checked = sl.clock.seconds;
   $('clockDate').checked = sl.clock.date;
   $('cdTarget').value = toLocalInput(sl.countdown.target);
@@ -824,6 +825,7 @@ function bindForm() {
   on('textColor', 'input', (e) => { cur().text.color = e.target.value; });
   on('effect', 'change', (e) => { cur().text.effect = e.target.value; resetPlayback(); });
   on('frame', 'change', (e) => { cur().frame = e.target.value; });
+  on('batteryShow', 'change', (e) => { settings.battery = e.target.value; });
   on('transition', 'change', (e) => {
     settings.transition = e.target.value;
     if (slides.length > 1) selectSlide((current + 1) % slides.length);
@@ -1302,12 +1304,29 @@ function bindWifi() {
 
 // ---------- statut ----------
 
-function batteryText(st) {
-  if (st.charging) return 'USB';
-  if (!st.battery) return '';
-  // Courbe approximative d'une LiPo : 3,3 V vide, 4,15 V pleine.
-  const pct = Math.round(Math.min(100, Math.max(0, ((st.battery - 3300) / (4150 - 3300)) * 100)));
-  return `${pct} %`;
+// Pourcentage d'une LiPo selon sa tension (même courbe que le firmware).
+function batteryPercentFor(mv) {
+  const MV = [3300, 3500, 3600, 3650, 3700, 3750, 3800, 3900, 4000, 4100, 4200];
+  const PC = [0, 2, 6, 12, 22, 35, 45, 62, 78, 90, 100];
+  if (mv <= MV[0]) return 0;
+  for (let i = 1; i < MV.length; i++) if (mv <= MV[i]) return Math.round(PC[i - 1] + ((PC[i] - PC[i - 1]) * (mv - MV[i - 1])) / (MV[i] - MV[i - 1]));
+  return 100;
+}
+
+function showBattery(st) {
+  const box = $('battery');
+  if (!st.charging && !st.battery) {
+    box.hidden = true;
+    return;
+  }
+  const pct = st.charging ? null : st.batteryPct ?? batteryPercentFor(st.battery);
+  box.hidden = false;
+  box.classList.toggle('charging', Boolean(st.charging));
+  box.classList.toggle('low', pct !== null && pct <= 20);
+  box.classList.toggle('mid', pct !== null && pct > 20 && pct <= 40);
+  box.style.setProperty('--fill', String(Math.max(0.06, (pct ?? 100) / 100)));
+  $('batteryText').textContent = st.charging ? 'en charge' : `${pct} %`;
+  box.title = st.charging ? 'Branchée en USB' : `Batterie ${pct} % (${(st.battery / 1000).toFixed(2)} V)`;
 }
 
 function ago(ts) {
@@ -1333,7 +1352,7 @@ function showStatus(st) {
   $('status').hidden = false;
   $('statusDot').classList.toggle('on', st.online);
   $('statusText').textContent = st.usb ? 'en USB' : st.local ? 'en direct' : st.online ? 'en ligne' : `hors ligne · ${ago(st.lastSeen)}`;
-  $('battery').textContent = batteryText(st);
+  showBattery(st);
 }
 
 async function refreshStatus() {
@@ -1382,6 +1401,7 @@ async function loadCurrent() {
     stayOnline: s.stayOnline !== false,
     autoSwitch: s.autoSwitch || 0,
     transition: s.transition || 'none',
+    battery: s.battery || 'low',
   });
   slides = (s.slides && s.slides.length ? s.slides : [{}]).map((sl) => {
     const d = newSlide();

@@ -163,6 +163,7 @@ function sanitizeScene(input, dev) {
     stayOnline: s.stayOnline !== false,
     autoSwitch: clampNum(s.autoSwitch, 0, 3600, d.autoSwitch),
     transition: TRANSITIONS.includes(s.transition) ? s.transition : 'none',
+    battery: ['never', 'low', 'always'].includes(s.battery) ? s.battery : 'low',
     // Fuseau au format POSIX (ex. « CET-1CEST,M3.5.0,M10.5.0/3 »), pour l'heure de la barrette.
     tz: typeof s.tz === 'string' && /^[A-Za-z0-9<>+\-,./:]{1,64}$/.test(s.tz) ? s.tz : 'CET-1CEST,M3.5.0,M10.5.0/3',
   };
@@ -265,6 +266,7 @@ function publicStatus(dev) {
     lastSeen: dev.lastSeen || null,
     battery: dev.battery ?? null,
     charging: dev.charging ?? null,
+    batteryPct: dev.batteryPct ?? null,
     rssi: dev.rssi ?? null,
     fw: dev.fw || null,
     syncedVersion: dev.syncedVersion ?? null,
@@ -294,6 +296,8 @@ function noteDeviceSeen(dev, url) {
   dev.lastSeen = Date.now();
   const bat = Number(url.searchParams.get('mv'));
   if (Number.isFinite(bat) && bat > 0) dev.battery = bat;
+  const pct = Number(url.searchParams.get('pct'));
+  dev.batteryPct = url.searchParams.has('pct') && Number.isFinite(pct) ? Math.max(0, Math.min(100, Math.round(pct))) : null;
   const rssi = Number(url.searchParams.get('rssi'));
   if (Number.isFinite(rssi) && rssi < 0) dev.rssi = rssi;
   const synced = Number(url.searchParams.get('v'));

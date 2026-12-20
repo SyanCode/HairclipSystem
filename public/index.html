@@ -16,7 +16,7 @@
     <div id="status" class="status" hidden>
       <span class="dot" id="statusDot"></span>
       <span id="statusText">…</span>
-      <span id="battery" class="battery"></span>
+      <span id="battery" class="battery" hidden><i class="bat"><b></b></i><span id="batteryText"></span></span>
     </div>
   </header>
 
@@ -189,6 +189,12 @@
           <p class="hint">Ces réglages valent pour toutes les apparences.</p>
           <label for="brightness">Luminosité <output id="brightnessOut"></output></label>
           <input type="range" id="brightness" min="5" max="100" step="5" value="80">
+          <label for="batteryShow">Batterie à l’écran</label>
+          <select id="batteryShow">
+            <option value="low">Seulement quand elle est faible</option>
+            <option value="always">Toujours</option>
+            <option value="never">Jamais</option>
+          </select>
           <label for="transition">Transition entre apparences</label>
           <div class="row">
             <select id="transition">

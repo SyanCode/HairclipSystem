@@ -448,3 +448,15 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; }
 .tpl:hover, .tpl:focus-visible { border-color: var(--line-strong); }
 .tpl-thumb { width: 100%; height: auto; aspect-ratio: 320 / 170; border-radius: 8px; display: block; background: #000; }
 .tpl span { font-weight: 600; font-size: 14px; }
+
+/* jauge de batterie (en-tête) */
+.battery { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.battery .bat { position: relative; width: 24px; height: 12px; border: 1.5px solid currentColor; border-radius: 3px; display: inline-block; }
+.battery .bat::after { content: ""; position: absolute; right: -4px; top: 3px; width: 2px; height: 4px; background: currentColor; border-radius: 0 1px 1px 0; }
+.battery .bat b { position: absolute; inset: 1.5px auto 1.5px 1.5px; width: calc((100% - 3px) * var(--fill, 1)); background: #3fbf6a; border-radius: 1px; }
+.battery.mid .bat b { background: #f0a030; }
+.battery.low .bat b { background: #d8322e; }
+.battery.low { color: #d8322e; }
+.battery.charging .bat b { width: calc(100% - 3px); background: linear-gradient(90deg, #3fbf6a, #ffd24a, #3fbf6a); background-size: 200% 100%; animation: charge 1.6s linear infinite; }
+@keyframes charge { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .battery.charging .bat b { animation: none; } }

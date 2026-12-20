@@ -27,7 +27,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.13.0";
+static const char *FW_VERSION = "0.14.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -140,6 +140,7 @@ struct Settings {
   bool flip = false;
   bool stayOnline = true;
   int autoSwitch = 0;  // secondes entre deux apparences, 0 = au bouton
+  int batteryShow = 1;  // jauge à l'écran : 0 jamais, 1 si faible (20 % ou moins), 2 toujours
   int transition = 0;  // 0 aucune, 1 fondu, 2 glisser, 3 rideau, 4 stores, 5 damier, 6 cercle, 7 glitch, 8 flash, 9 au hasard
 };
 
@@ -203,6 +204,31 @@ static int batteryMillivolts() { return analogReadMilliVolts(PIN_BAT) * 2; }
 
 // Sans batterie, la broche voit l'alimentation USB (~5 V).
 static bool onUsbPower() { return batteryMillivolts() > 4400; }
+
+// Pourcentage d'une LiPo selon sa tension : la courbe n'est pas droite (plateau vers 3,7-3,9 V).
+static int batteryPercentFor(int mv) {
+  static const int MV[] = {3300, 3500, 3600, 3650, 3700, 3750, 3800, 3900, 4000, 4100, 4200};
+  static const int PC[] = {0, 2, 6, 12, 22, 35, 45, 62, 78, 90, 100};
+  if (mv <= MV[0]) return 0;
+  for (int i = 1; i < 11; i++)
+    if (mv <= MV[i]) return PC[i - 1] + (PC[i] - PC[i - 1]) * (mv - MV[i - 1]) / (MV[i] - MV[i - 1]);
+  return 100;
+}
+
+// Mesure lissée (la lecture brute saute de ±50 mV) : moyenne glissante, une lecture toutes les 2 s.
+static float batteryAvg = 0;
+static uint32_t batteryAt = 0;
+static int batteryPercent() {
+  uint32_t now = millis();
+  if (!batteryAt || now - batteryAt > 2000) {
+    int mv = 0;
+    for (int i = 0; i < 8; i++) mv += batteryMillivolts();
+    mv /= 8;
+    batteryAvg = batteryAvg == 0 || mv > 4400 || batteryAvg > 4400 ? mv : batteryAvg * 0.8f + mv * 0.2f;
+    batteryAt = now;
+  }
+  return batteryPercentFor((int)batteryAvg);
+}
 
 static void setBrightness(int pct) {
   pct = constrain(pct, 5, 100);
@@ -366,6 +392,8 @@ static void loadScene() {
       settings.stayOnline = doc["stayOnline"] | true;
       settings.autoSwitch = doc["autoSwitch"] | 0;
       applyTimezone(doc["tz"] | "");
+      String bs = String(doc["battery"] | "low");
+      settings.batteryShow = bs == "never" ? 0 : bs == "always" ? 2 : 1;
       static const char *TRANSITIONS[] = {"none", "fade", "push", "wipe", "blinds", "checker", "iris", "glitch", "flash", "random"};
       String tr = String(doc["transition"] | "none");
       for (int e = 0; e < 10; e++) if (tr == TRANSITIONS[e]) settings.transition = e;
@@ -494,7 +522,7 @@ static String apiUrl(const String &action) {
 }
 
 static String telemetry(uint32_t version) {
-  return "?v=" + String(version) + "&mv=" + String(batteryMillivolts()) + "&usb=" + (onUsbPower() ? "1" : "0") +
+  return "?v=" + String(version) + "&mv=" + String(batteryMillivolts()) + "&pct=" + String(batteryPercent()) + "&usb=" + (onUsbPower() ? "1" : "0") +
          "&rssi=" + String(WiFi.RSSI());
 }
 
@@ -869,6 +897,7 @@ static void buildLocalStatus(JsonDocument &d) {
   d["online"] = true;
   d["lastSeen"] = nullptr;
   d["battery"] = batteryMillivolts();
+  d["batteryPct"] = batteryPercent();
   d["charging"] = onUsbPower();
   d["pair"] = deviceId + "-" + token;
   d["server"] = HC_SERVER;
@@ -1522,10 +1551,10 @@ static void checkWakeHold() {
 // BOOT ouvre le menu. Dedans : IO14 passe à la ligne suivante, BOOT choisit.
 // Il se ferme seul après 10 s sans appui.
 
-enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_AUTO, M_FLIP, M_DIRECT, M_INFO, M_INTRO, M_GIFT, M_OFF, M_CLOSE, M_COUNT };
+enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_AUTO, M_FLIP, M_BATT, M_DIRECT, M_INFO, M_INTRO, M_GIFT, M_OFF, M_CLOSE, M_COUNT };
 static const char *MENU_LABELS[M_COUNT] = {
   "Apparence", "Associer un telephone", "Luminosite", "Changement auto", "Retourner l'ecran",
-  "Wi-Fi direct", "Infos", "Presentation", "Mode cadeau", "Eteindre", "Fermer",
+  "Batterie a l'ecran", "Wi-Fi direct", "Infos", "Presentation", "Mode cadeau", "Eteindre", "Fermer",
 };
 static const int BRIGHT_STEPS[] = {20, 40, 60, 80, 100};
 static const int AUTO_STEPS[] = {0, 5, 10, 30, 60, 300};
@@ -1548,6 +1577,7 @@ static String menuValue(int item) {
     case M_BRIGHT: return String(settings.brightness) + " %";
     case M_AUTO: return autoLabel(settings.autoSwitch);
     case M_FLIP: return settings.flip ? "oui" : "non";
+    case M_BATT: return settings.batteryShow == 0 ? "jamais" : settings.batteryShow == 1 ? "si faible" : "toujours";
     case M_DIRECT: return apActive ? "allume" : "";
     default: return "";
   }
@@ -1571,6 +1601,8 @@ static void saveSettings() {
   doc["brightness"] = settings.brightness;
   doc["flip"] = settings.flip;
   doc["autoSwitch"] = settings.autoSwitch;
+  static const char *BS[] = {"never", "low", "always"};
+  doc["battery"] = BS[settings.batteryShow];
   f = LittleFS.open("/scene.json", "w");
   serializeJson(doc, f);
   f.close();
@@ -1617,7 +1649,7 @@ static void drawInfo() {
   spr.fillSprite(TFT_BLACK);
   int mv = batteryMillivolts();
   bool usb = onUsbPower();
-  int pct = constrain(map(mv, 3300, 4150, 0, 100), 0, 100);
+  int pct = batteryPercent();
   String lines[5] = {
     usb ? String("Alimentee en USB") : String("Batterie ") + pct + " %  (" + String(mv / 1000.0f, 2) + " V)",
     wifiOnline ? String("Wi-Fi ") + WiFi.SSID() : String("Wi-Fi externe : aucun"),
@@ -1655,6 +1687,10 @@ static bool menuSelect() {
       break;
     case M_AUTO:
       settings.autoSwitch = nextStep(AUTO_STEPS, 6, settings.autoSwitch);
+      saveSettings();
+      break;
+    case M_BATT:
+      settings.batteryShow = (settings.batteryShow + 1) % 3;
       saveSettings();
       break;
     case M_FLIP:
@@ -2264,6 +2300,49 @@ static void transitionApply(float p) {
   }
 }
 
+
+// ---------------------------------------------------------------- jauge de batterie
+//
+// Petite pile en haut à droite : verte, orange sous 40 %, rouge clignotante sous 10 %.
+// Sur USB, un éclair (la tension ne dit plus rien de la charge).
+static void drawBatteryGauge(uint32_t now) {
+  if (settings.batteryShow == 0) return;
+  bool usb = onUsbPower();
+  int pct = batteryPercent();
+  if (settings.batteryShow == 1 && (usb || pct > 20)) return;
+  const int w = 26, h = 13, x = SCREEN_W - w - 8, y = 6;
+  spr.fillRoundRect(x - 3, y - 3, w + 9, h + 6, 4, spr.color565(20, 20, 20));  // pastille : lisible sur tout fond
+  spr.drawRoundRect(x, y, w, h, 3, TFT_WHITE);
+  spr.fillRect(x + w, y + 4, 2, h - 8, TFT_WHITE);
+  if (usb) {
+    uint16_t c = spr.color565(255, 210, 60);
+    spr.fillTriangle(x + 14, y + 1, x + 8, y + 7, x + 13, y + 7, c);
+    spr.fillTriangle(x + 12, y + h - 2, x + 18, y + 5, x + 13, y + 5, c);
+    return;
+  }
+  if (pct <= 10 && (now / 500) % 2) return;  // presque vide : elle clignote
+  uint16_t c = pct <= 10 ? TFT_RED : pct <= 40 ? spr.color565(255, 160, 40) : spr.color565(80, 210, 110);
+  spr.fillRect(x + 2, y + 2, max(2, (w - 4) * pct / 100), h - 4, c);
+}
+
+// Batterie vide : on prévient, puis on s'éteint avant que la LiPo descende trop bas.
+static void checkBatteryEmpty() {
+  static uint32_t lowSince = 0;
+  if (onUsbPower() || batteryAvg == 0 || batteryAvg > 3350) {
+    lowSince = 0;
+    return;
+  }
+  if (!lowSince) {
+    lowSince = millis();
+    hcLog("Batterie vide (" + String((int)batteryAvg) + " mV) : extinction dans 10 s");
+  }
+  if (millis() - lowSince > 10000) {
+    screenMessage("Batterie vide", "Recharge-la en USB-C.", "");
+    delay(2500);
+    powerOff();
+  }
+}
+
 // Texte affiché par une apparence : le sien, l'heure, ou le compte à rebours.
 static String slideText(const Slide &sl) {
   if (sl.kind == 0) return sl.text;
@@ -2509,6 +2588,8 @@ void loop() {
 
   if (transKind && now - transAt < TRANS_MS) transitionApply((now - transAt) / (float)TRANS_MS);
   else transKind = 0;
+  drawBatteryGauge(now);
+  checkBatteryEmpty();
 
   spr.pushSprite(0, 0);
   delay(10);
