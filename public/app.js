@@ -93,7 +93,9 @@ async function usbApi(method, action, body) {
   throw new Error('Non disponible en USB.');
 }
 
-const apiUrl = (action) => (LOCAL ? `/api/local/${action}` : `/api/d/${device.id}/${action}`);
+// En Wi-Fi direct, chaque lecture de l'état donne l'heure du téléphone à la barrette.
+const apiUrl = (action) =>
+  LOCAL ? `/api/local/${action}${action === 'status' ? `?now=${Math.floor(Date.now() / 1000)}` : ''}` : `/api/d/${device.id}/${action}`;
 
 async function api(method, action, body) {
   if (usb) return usbApi(method, action, body);

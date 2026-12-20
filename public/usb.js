@@ -144,7 +144,7 @@ class HairclipUsb {
 
   status(timeout = 10000) {
     return this.run(async () => {
-      await this.send({ op: 'status' });
+      await this.send({ op: 'status', now: Math.floor(Date.now() / 1000) }); // met la barrette à l'heure
       return this.expect('status', timeout);
     });
   }

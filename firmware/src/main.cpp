@@ -28,7 +28,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.15.1";
+static const char *FW_VERSION = "0.15.2";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -191,6 +191,29 @@ static void clockHint(JsonVariant now) {
   if (!timeValid() || llabs((long long)(time(nullptr) - t)) > 5) {
     struct timeval tv = {t, 0};
     settimeofday(&tv, nullptr);
+  }
+}
+
+// L'heure survit à un redémarrage (flash, reset) : on la note en mémoire toutes les 5 min et
+// à l'extinction, et on repart de là au démarrage, le temps qu'internet ou le téléphone la corrige.
+static void saveClock() {
+  if (!timeValid()) return;
+  Preferences p;
+  p.begin("hc", false);
+  p.putLong64("clk", (int64_t)time(nullptr));
+  p.end();
+}
+
+static void restoreClock() {
+  if (timeValid()) return;  // sortie de veille : l'horloge a continué de tourner
+  Preferences p;
+  p.begin("hc", true);
+  int64_t t = p.getLong64("clk", 0);
+  p.end();
+  if (t > 1735689600) {
+    struct timeval tv = {(time_t)t, 0};
+    settimeofday(&tv, nullptr);
+    hcLog("Heure reprise de la mémoire, en attendant internet ou le téléphone");
   }
 }
 
@@ -756,6 +779,7 @@ static void netTask(void *) {
       http.addHeader("Content-Type", "application/json");
       code = http.POST(String("{\"fw\":\"") + FW_VERSION + "\"}");
       helloDone = code == 200;
+      // L'annonce renvoie la scène et l'heure du serveur (lues plus bas, avec applyPayload).
       if (helloDone) hcLog("Serveur : connectée à " + String(HC_SERVER));
       else hcLog("Serveur : échec de l'annonce (" + (code < 0 ? HTTPClient::errorToString(code) : "HTTP " + String(code)) + ")");
     } else {
@@ -797,6 +821,9 @@ static void netTask(void *) {
       version = applyPayload(client, body, version);
       // Mode économie : on coupe le Wi-Fi une fois à jour, jusqu'au prochain appui.
       if (!settings.stayOnline && !reloadScene) {
+        // Laisse quelques secondes à l'heure réseau avant de couper.
+        for (int i = 0; i < 20 && !timeValid(); i++) delay(250);
+        saveClock();
         hcLog("À jour, Wi-Fi coupé jusqu'au prochain appui (économie)");
         WiFi.disconnect(true);
         if (!apActive) WiFi.mode(WIFI_OFF);
@@ -921,6 +948,11 @@ static void buildLocalStatus(JsonDocument &d) {
 }
 
 static void sendLocalStatus() {
+  if (web.hasArg("now")) {
+    JsonDocument n;
+    n["now"] = web.arg("now").toDouble();
+    clockHint(n["now"]);
+  }
   JsonDocument d;
   buildLocalStatus(d);
   sendJson(200, d);
@@ -1390,6 +1422,7 @@ static void usbHandle(const String &line) {
   String op = String(cmd["op"] | "");
 
   if (op == "status") {
+    clockHint(cmd["now"]);  // le site donne l'heure dès qu'il se connecte
     JsonDocument d;
     buildLocalStatus(d);
     d["op"] = "status";
@@ -1516,6 +1549,7 @@ static void deepSleepNow() {
 }
 
 static void powerOff() {
+  saveClock();
   tft.setRotation(settings.flip ? 3 : 1);
   tft.fillScreen(TFT_BLACK);
   tft.setTextDatum(MC_DATUM);
@@ -1820,6 +1854,7 @@ void setup() {
 
   logMutex = xSemaphoreCreateMutex();
   applyTimezone("");
+  restoreClock();
   hcLog(String("Démarrage, firmware ") + FW_VERSION + ", id " + deviceId);
   WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { wifiReason = info.wifi_sta_disconnected.reason; },
                ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
@@ -2664,6 +2699,11 @@ void loop() {
   else transKind = 0;
   drawBatteryGauge(now);
   checkBatteryEmpty();
+  static uint32_t clockSavedAt = 0;
+  if (now - clockSavedAt > 5UL * 60 * 1000) {
+    clockSavedAt = now;
+    saveClock();
+  }
 
   spr.pushSprite(0, 0);
   delay(10);
