@@ -95,6 +95,7 @@ function migrateScene(scene) {
   return { ...defaultScene(), ...rest, slides: [{ media, bg: bg || '#000000', text: text || defaultSlide().text }] };
 }
 
+const EFFECTS = ['none', 'rainbow', 'blink', 'bounce', 'wave', 'typewriter', 'outline'];
 const clampNum = (v, min, max, def) => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
@@ -111,9 +112,19 @@ function sanitizeSlide(input, dev) {
     if (!known) throw httpError(400, 'Média inconnu : renvoie-le avant la scène.');
     media = { hash: s.media.hash, frames: known.frames, bytes: known.bytes };
   }
+  const c = s.countdown && typeof s.countdown === 'object' ? s.countdown : {};
+  const k = s.clock && typeof s.clock === 'object' ? s.clock : {};
+  const target = Number(c.target);
   return {
     media,
     bg: color(s.bg, d.bg),
+    kind: ['clock', 'countdown'].includes(s.kind) ? s.kind : 'text',
+    clock: { seconds: Boolean(k.seconds), date: Boolean(k.date) },
+    countdown: {
+      target: Number.isFinite(target) && target > 0 ? Math.round(target) : 0,
+      label: String(c.label ?? '').slice(0, 40),
+      done: String(c.done ?? '').slice(0, 60),
+    },
     text: {
       show: t.show !== false,
       content: String(t.content ?? '').slice(0, 200),
@@ -121,6 +132,7 @@ function sanitizeSlide(input, dev) {
       size: clampNum(t.size, 1, 3, d.text.size),
       speed: clampNum(t.speed, 0, 240, d.text.speed),
       position: ['top', 'center', 'bottom'].includes(t.position) ? t.position : 'center',
+      effect: EFFECTS.includes(t.effect) ? t.effect : 'none',
     },
   };
 }
@@ -147,6 +159,8 @@ function sanitizeScene(input, dev) {
     flip: Boolean(s.flip),
     stayOnline: s.stayOnline !== false,
     autoSwitch: clampNum(s.autoSwitch, 0, 3600, d.autoSwitch),
+    // Fuseau au format POSIX (ex. « CET-1CEST,M3.5.0,M10.5.0/3 »), pour l'heure de la barrette.
+    tz: typeof s.tz === 'string' && /^[A-Za-z0-9<>+\-,./:]{1,64}$/.test(s.tz) ? s.tz : 'CET-1CEST,M3.5.0,M10.5.0/3',
   };
 }
 
@@ -258,7 +272,8 @@ function publicStatus(dev) {
 }
 
 function devicePayload(dev) {
-  return { v: dev.version, scene: dev.scene };
+  // « now » : la barrette règle son horloge dessus, même sans accès NTP.
+  return { v: dev.version, scene: dev.scene, now: Math.floor(Date.now() / 1000) };
 }
 
 function notify(dev) {

@@ -66,6 +66,7 @@
       <div class="stage">
         <div class="slides-bar">
           <div id="slideTabs" class="slide-tabs" role="tablist" aria-label="Apparences"></div>
+          <button type="button" id="openTemplates" class="ghost add-slide">Modèles</button>
           <button type="button" id="addSlide" class="ghost add-slide" aria-label="Ajouter une apparence">Ajouter</button>
         </div>
 
@@ -124,6 +125,22 @@
 
         <fieldset>
           <legend>Texte</legend>
+          <div class="seg" role="radiogroup" aria-label="Ce qui s’affiche">
+            <label><input type="radio" name="kind" value="text" checked><span>Texte</span></label>
+            <label><input type="radio" name="kind" value="clock"><span>Heure</span></label>
+            <label><input type="radio" name="kind" value="countdown"><span>Décompte</span></label>
+          </div>
+          <div id="clockRow" class="kind-box" hidden>
+            <label class="switch"><input type="checkbox" id="clockSeconds"><span>Secondes</span></label>
+            <label class="switch"><input type="checkbox" id="clockDate"><span>Date (lun 21 dec)</span></label>
+            <p class="hint">La barrette se met à l’heure toute seule en Wi-Fi, ou avec ton téléphone à chaque envoi.</p>
+          </div>
+          <div id="cdRow" class="kind-box" hidden>
+            <label for="cdTarget">Jusqu’au</label>
+            <input type="datetime-local" id="cdTarget">
+            <input type="text" id="cdLabel" maxlength="40" placeholder="Avant le décompte, ex. : Noël dans" aria-label="Texte avant le décompte">
+            <input type="text" id="cdDone" maxlength="60" placeholder="Le jour J, ex. : Joyeux Noël !" aria-label="Texte affiché le jour J">
+          </div>
           <label class="switch"><input type="checkbox" id="textShow" checked><span>Afficher un texte</span></label>
           <input type="text" id="textContent" maxlength="200" placeholder="Ton texte" aria-label="Texte affiché">
           <p class="hint">L’écran n’a ni accents ni emojis : é devient e.</p>
@@ -135,6 +152,16 @@
               <label><input type="radio" name="size" value="3"><span>L</span></label>
             </div>
           </div>
+          <label for="effect">Effet</label>
+          <select id="effect">
+            <option value="none">Aucun</option>
+            <option value="rainbow">Arc-en-ciel</option>
+            <option value="wave">Vague</option>
+            <option value="bounce">Rebond</option>
+            <option value="blink">Clignote</option>
+            <option value="typewriter">Machine à écrire</option>
+            <option value="outline">Contour (lisible sur une photo)</option>
+          </select>
           <label for="speed">Défilement <output id="speedOut"></output></label>
           <input type="range" id="speed" min="0" max="240" step="10" value="60">
           <div class="seg" role="radiogroup" aria-label="Position du texte">
@@ -192,6 +219,15 @@
         <p class="forget"><button type="button" id="forget" class="link">Oublier cette barrette sur cet appareil</button></p>
       </div>
     </section>
+    <dialog id="templates" class="templates">
+      <form method="dialog" class="tpl-head">
+        <h2>Modèles</h2>
+        <button class="ghost" aria-label="Fermer">Fermer</button>
+      </form>
+      <p class="hint">Un modèle ajoute une apparence toute prête. Tu peux ensuite tout modifier.</p>
+      <div id="tplGrid" class="tpl-grid"></div>
+    </dialog>
+
     <details id="journal" class="journal">
       <summary>Journal <span id="journalCount"></span></summary>
       <p class="journal-hint">Ce que voit la barrette et ce que fait cette page. En cas de souci, copie-le et envoie-le.</p>

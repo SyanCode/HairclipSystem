@@ -152,7 +152,10 @@ const settings = { brightness: 80, flip: false, stayOnline: true, autoSwitch: 0 
 function newSlide(text = '') {
   return {
     bg: '#000000',
-    text: { show: true, content: text, color: '#ffffff', size: 2, speed: 60, position: 'center' },
+    kind: 'text', // 'text', 'clock' (heure) ou 'countdown' (décompte)
+    clock: { seconds: false, date: false },
+    countdown: { target: 0, label: '', done: '' }, // target : secondes UTC
+    text: { show: true, content: text, color: '#ffffff', size: 2, speed: 60, position: 'center', effect: 'none' },
     // media.source : images d'origine ; media.frames : images prêtes à 320×170.
     media: null, // { kind, name, source: [{canvas, delay}], frames: [canvas], delays: [], hash, dirty, video }
   };
@@ -372,6 +375,7 @@ let textX = W;
 let lastTick = performance.now();
 
 function resetPlayback() {
+  effectSince = performance.now();
   frameIndex = 0;
   frameTime = 0;
   textX = W;
@@ -396,7 +400,7 @@ function draw(dt) {
   }
 
   const t = slide.text;
-  const content = toAscii(t.content);
+  const content = slideText(slide);
   if (!t.show || !content) return;
   ctx.font = `bold ${FONT_PX[t.size]}px Helvetica, Arial, sans-serif`;
   ctx.textBaseline = 'middle';
@@ -409,14 +413,86 @@ function draw(dt) {
   } else {
     x = (W - tw) / 2;
   }
-  const y = TEXT_Y[t.position];
-  if (frames && frames.length) {
+  drawEffectText(t, content, x, TEXT_Y[t.position], Boolean(frames && frames.length));
+}
+
+// ---------- heure, décompte et effets (mêmes règles que la barrette) ----------
+
+const DAYS_FR = ['dim', 'lun', 'mar', 'mer', 'jeu', 'ven', 'sam'];
+const MONTHS_FR = ['jan', 'fev', 'mars', 'avr', 'mai', 'juin', 'juil', 'aout', 'sept', 'oct', 'nov', 'dec'];
+const pad2 = (n) => String(n).padStart(2, '0');
+
+function slideText(slide) {
+  if (slide.kind === 'clock') {
+    const d = new Date();
+    let out = `${pad2(d.getHours())}:${pad2(d.getMinutes())}${slide.clock.seconds ? `:${pad2(d.getSeconds())}` : ''}`;
+    if (slide.clock.date) out += `  ${DAYS_FR[d.getDay()]} ${d.getDate()} ${MONTHS_FR[d.getMonth()]}`;
+    return out;
+  }
+  if (slide.kind === 'countdown') {
+    const c = slide.countdown;
+    const label = toAscii(c.label);
+    const left = Math.floor(c.target - Date.now() / 1000);
+    if (!c.target || left <= 0) return toAscii(c.done) || label;
+    const d = Math.floor(left / 86400), h = Math.floor(left / 3600) % 24, m = Math.floor(left / 60) % 60, sec = left % 60;
+    const v = d > 0 ? `${d}j ${pad2(h)}h ${pad2(m)}m` : `${pad2(h)}:${pad2(m)}:${pad2(sec)}`;
+    return label ? `${label} ${v}` : v;
+  }
+  return toAscii(slide.text.content);
+}
+
+let effectSince = performance.now();
+function drawEffectText(t, txt, x, y, shadow) {
+  const now = performance.now();
+  let shown = txt;
+  if (t.effect === 'blink' && Math.floor(now / 450) % 2) return;
+  if (t.effect === 'bounce') y -= Math.abs(Math.sin(now / 220)) * 14;
+  if (t.effect === 'typewriter') shown = txt.slice(0, Math.floor((now - effectSince) / 110) % (txt.length + 20));
+  if (t.effect === 'rainbow' || t.effect === 'wave') {
+    let cx = x;
+    [...shown].forEach((ch, i) => {
+      const cy = y + (t.effect === 'wave' ? Math.sin(now / 180 + i * 0.55) * 9 : 0);
+      if (shadow) {
+        ctx.fillStyle = '#000';
+        ctx.fillText(ch, cx + 2, cy + 2);
+      }
+      ctx.fillStyle = t.effect === 'rainbow' ? `hsl(${(i * 24 + now / 8) % 360} 100% 50%)` : t.color;
+      ctx.fillText(ch, cx, cy);
+      cx += ctx.measureText(ch).width;
+    });
+    return;
+  }
+  if (t.effect === 'outline') {
+    ctx.fillStyle = t.color === '#000000' ? '#fff' : '#000';
+    for (const dx of [-2, 0, 2]) for (const dy of [-2, 0, 2]) if (dx || dy) ctx.fillText(shown, x + dx, y + dy);
+  } else if (shadow) {
     ctx.fillStyle = '#000';
-    ctx.fillText(content, x + 2, y + 2);
+    ctx.fillText(shown, x + 2, y + 2);
   }
   ctx.fillStyle = t.color;
-  ctx.fillText(content, x, y);
+  ctx.fillText(shown, x, y);
 }
+
+// Fuseau du téléphone au format POSIX, pour que la barrette affiche la même heure.
+function posixTz() {
+  const y = new Date().getFullYear();
+  const jan = -new Date(y, 0, 1).getTimezoneOffset();
+  const jul = -new Date(y, 6, 1).getTimezoneOffset();
+  const fmt = (m) => `${m > 0 ? '-' : '+'}${Math.floor(Math.abs(m) / 60)}${Math.abs(m) % 60 ? `:${pad2(Math.abs(m) % 60)}` : ''}`;
+  if (jan === jul) return `LOC${fmt(jan)}`;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  const rule = zone.startsWith('America/') ? 'M3.2.0,M11.1.0' : zone.startsWith('Australia/') ? 'M10.1.0,M4.1.0/3' : 'M3.5.0,M10.5.0/3';
+  const [std, dst] = jan < jul ? [jan, jul] : [jul, jan];
+  return `STD${fmt(std)}DST${fmt(dst)},${rule}`;
+}
+
+// datetime-local <-> secondes UTC
+const toLocalInput = (sec) => {
+  if (!sec) return '';
+  const d = new Date(sec * 1000);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
+const fromLocalInput = (v) => (v ? Math.round(new Date(v).getTime() / 1000) : 0);
 
 function tick(now) {
   const dt = Math.min(100, now - lastTick);
@@ -444,6 +520,14 @@ function fillForm() {
   $('textShow').checked = sl.text.show;
   $('textContent').value = sl.text.content;
   $('textColor').value = sl.text.color;
+  setRadio('kind', sl.kind);
+  $('clockSeconds').checked = sl.clock.seconds;
+  $('clockDate').checked = sl.clock.date;
+  $('cdTarget').value = toLocalInput(sl.countdown.target);
+  $('cdLabel').value = sl.countdown.label;
+  $('cdDone').value = sl.countdown.done;
+  $('effect').value = sl.text.effect || 'none';
+  updateKindUi();
   setRadio('size', String(sl.text.size));
   setRadio('pos', sl.text.position);
   setRadio('fit', sl.media && sl.media.fit ? sl.media.fit : 'cover');
@@ -454,6 +538,14 @@ function fillForm() {
   $('autoSwitch').value = String(settings.autoSwitch);
   if (![...$('autoSwitch').options].some((o) => o.value === String(settings.autoSwitch))) $('autoSwitch').value = '0';
   updateOutputs();
+}
+
+function updateKindUi() {
+  const kind = cur().kind;
+  $('clockRow').hidden = kind !== 'clock';
+  $('cdRow').hidden = kind !== 'countdown';
+  $('textContent').hidden = kind !== 'text';
+  $('textContent').nextElementSibling.hidden = kind !== 'text';
 }
 
 function updateOutputs() {
@@ -520,6 +612,25 @@ function bindForm() {
   on('textShow', 'change', (e) => { cur().text.show = e.target.checked; });
   on('textContent', 'input', (e) => { cur().text.content = e.target.value; textX = W; });
   on('textColor', 'input', (e) => { cur().text.color = e.target.value; });
+  on('effect', 'change', (e) => { cur().text.effect = e.target.value; resetPlayback(); });
+  on('clockSeconds', 'change', (e) => { cur().clock.seconds = e.target.checked; });
+  on('clockDate', 'change', (e) => { cur().clock.date = e.target.checked; });
+  on('cdTarget', 'input', (e) => { cur().countdown.target = fromLocalInput(e.target.value); });
+  on('cdLabel', 'input', (e) => { cur().countdown.label = e.target.value; });
+  on('cdDone', 'input', (e) => { cur().countdown.done = e.target.value; });
+  document.querySelectorAll('input[name="kind"]').forEach((el) =>
+    el.addEventListener('change', () => {
+      const sl = cur();
+      sl.kind = el.value;
+      // L'heure se lit mieux fixe ; un décompte vide part sur le prochain Noël.
+      if (sl.kind === 'clock') sl.text.speed = 0;
+      if (sl.kind === 'countdown' && !sl.countdown.target) {
+        sl.countdown = { target: nextDate(11, 25), label: sl.countdown.label || 'Noel dans', done: sl.countdown.done || 'Joyeux Noel !' };
+      }
+      textX = W;
+      fillForm();
+    }));
+  on('openTemplates', 'click', openTemplates);
   on('speed', 'input', (e) => { cur().text.speed = Number(e.target.value); updateOutputs(); });
   on('brightness', 'input', (e) => { settings.brightness = Number(e.target.value); updateOutputs(); });
   on('flip', 'change', (e) => { settings.flip = e.target.checked; });
@@ -618,6 +729,159 @@ async function reextractVideo(slide) {
   m.source = await extractVideo(m.video, m.start, len, max);
 }
 
+// ---------- modèles ----------
+
+// Prochaine occurrence d'une date (mois 0-11, jour), à minuit heure locale, en secondes UTC.
+function nextDate(month, day) {
+  const now = new Date();
+  let d = new Date(now.getFullYear(), month, day);
+  if (d <= now) d = new Date(now.getFullYear() + 1, month, day);
+  return Math.round(d.getTime() / 1000);
+}
+
+// Fonds animés dessinés ici (8 images) : pas besoin de fichier.
+function animatedBg(bg, drawFrame, n = 8, delay = 130) {
+  const out = [];
+  for (let f = 0; f < n; f++) {
+    const c = makeCanvas(W, H);
+    const g = c.getContext('2d');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, W, H);
+    drawFrame(g, f / n);
+    out.push({ canvas: c, delay });
+  }
+  return out;
+}
+const seeded = (i, k) => ((Math.sin(i * 12.9898 + k * 78.233) * 43758.5453) % 1 + 1) % 1;
+const BACKGROUNDS = {
+  snow: (bg) => animatedBg(bg, (g, p) => {
+    g.fillStyle = '#fff';
+    for (let i = 0; i < 46; i++) {
+      const size = 2 + Math.floor(seeded(i, 1) * 3);
+      const x = (seeded(i, 2) * W + Math.sin((p + seeded(i, 3)) * 6.28) * 6) % W;
+      const y = ((seeded(i, 4) + p) % 1) * (H + 10) - 5;
+      g.fillRect(Math.round(x), Math.round(y), size, size);
+    }
+  }),
+  stars: (bg) => animatedBg(bg, (g, p) => {
+    for (let i = 0; i < 40; i++) {
+      const on = Math.sin((p + seeded(i, 5)) * 6.28) > 0;
+      g.fillStyle = on ? '#ffe9a8' : '#5b5470';
+      const x = Math.round(seeded(i, 6) * W), y = Math.round(seeded(i, 7) * H), r = on ? 2 : 1;
+      g.fillRect(x - r, y, r * 2 + 1, 1);
+      g.fillRect(x, y - r, 1, r * 2 + 1);
+    }
+  }),
+  confetti: (bg) => animatedBg(bg, (g, p) => {
+    const colors = ['#ff5c8a', '#ffd84a', '#4fd1ff', '#7dff8a', '#c38bff'];
+    for (let i = 0; i < 50; i++) {
+      g.fillStyle = colors[i % colors.length];
+      const x = Math.round(seeded(i, 8) * W);
+      const y = Math.round(((seeded(i, 9) + p) % 1) * (H + 8) - 4);
+      g.fillRect(x, y, i % 2 ? 6 : 3, i % 2 ? 3 : 6);
+    }
+  }),
+  hearts: (bg) => animatedBg(bg, (g, p) => {
+    // Cœur en pixels (7×6), agrandi.
+    const HEART = ['0110110', '1111111', '1111111', '0111110', '0011100', '0001000'];
+    for (let i = 0; i < 9; i++) {
+      const s = 3 + (i % 3);
+      const x = Math.round(seeded(i, 10) * (W - 7 * s));
+      const y = Math.round((1 - ((seeded(i, 11) + p) % 1)) * (H + 30) - 24);
+      g.fillStyle = i % 2 ? '#ff4f7b' : '#ff9ab3';
+      HEART.forEach((row, ry) => [...row].forEach((v, rx) => v === '1' && g.fillRect(x + rx * s, y + ry * s, s, s)));
+    }
+  }),
+};
+
+const TEMPLATES = [
+  { name: 'Noël, le décompte', bg: '#9e1620', fx: 'snow', slide: () => ({ kind: 'countdown', countdown: { target: nextDate(11, 25), label: 'Noel dans', done: 'Joyeux Noel !' }, text: { size: 2, speed: 50, effect: 'outline' } }) },
+  { name: 'Joyeux Noël', bg: '#0b5d36', fx: 'snow', slide: () => ({ text: { content: 'Joyeux Noel !', color: '#ffd84a', size: 2, speed: 0, effect: 'wave' } }) },
+  { name: 'Nouvel an', bg: '#12101c', fx: 'stars', slide: () => {
+    const year = new Date().getFullYear() + 1;
+    return { kind: 'countdown', countdown: { target: nextDate(0, 1), label: `${year} dans`, done: `Bonne annee ${year} !` }, text: { color: '#ffd84a', size: 2, speed: 50 } };
+  } },
+  { name: 'Anniversaire', bg: '#22103a', fx: 'confetti', slide: () => ({ text: { content: 'Joyeux anniversaire !', size: 2, speed: 70, effect: 'rainbow' } }) },
+  { name: 'Coeurs', bg: '#2a0b16', fx: 'hearts', slide: () => ({ text: { content: 'love', color: '#ffffff', size: 3, speed: 0, effect: 'bounce' } }) },
+  { name: 'L’heure', bg: '#000000', slide: () => ({ kind: 'clock', text: { size: 3, speed: 0 } }) },
+  { name: 'Heure et date', bg: '#101820', slide: () => ({ kind: 'clock', clock: { seconds: false, date: true }, text: { size: 1, speed: 0, color: '#9fe0ff' } }) },
+  { name: 'Badge prénom', bg: '#ff5c28', ask: true, slide: (name) => ({ text: { content: `Salut, moi c'est ${name}`, size: 2, speed: 60, effect: 'bounce' } }) },
+  { name: 'Ask me about my hair clip', bg: '#000000', fx: 'stars', slide: () => ({ text: { content: 'ask me about my hair clip', size: 2, speed: 70, effect: 'typewriter' } }) },
+];
+
+function templateSlide(tpl, name) {
+  const base = newSlide();
+  const part = tpl.slide(name);
+  return {
+    ...base,
+    ...part,
+    bg: tpl.bg,
+    clock: { ...base.clock, ...part.clock },
+    countdown: { ...base.countdown, ...part.countdown },
+    text: { ...base.text, ...part.text },
+  };
+}
+
+function openTemplates() {
+  const grid = $('tplGrid');
+  if (!grid.childElementCount) {
+    TEMPLATES.forEach((tpl) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tpl';
+      const thumb = makeCanvas(W, H);
+      thumb.className = 'tpl-thumb';
+      b.append(thumb, Object.assign(document.createElement('span'), { textContent: tpl.name }));
+      // Vignette : le fond et le texte du modèle, tels que sur l'écran.
+      const g = thumb.getContext('2d');
+      const sl = templateSlide(tpl, 'Lou');
+      const bgFrames = tpl.fx ? BACKGROUNDS[tpl.fx](tpl.bg) : null;
+      g.fillStyle = tpl.bg;
+      g.fillRect(0, 0, W, H);
+      if (bgFrames) g.drawImage(bgFrames[2].canvas, 0, 0);
+      g.font = `bold ${FONT_PX[sl.text.size]}px Helvetica, Arial, sans-serif`;
+      g.textBaseline = 'middle';
+      const txt = slideText(sl);
+      g.fillStyle = sl.text.effect === 'rainbow' ? '#ffd84a' : sl.text.color;
+      g.fillText(txt, Math.max(10, (W - g.measureText(txt).width) / 2), TEXT_Y[sl.text.position]);
+      b.addEventListener('click', () => addTemplate(tpl));
+      grid.appendChild(b);
+    });
+  }
+  $('templates').showModal();
+}
+
+function addTemplate(tpl) {
+  let name = '';
+  if (tpl.ask) {
+    name = (prompt('Ton prénom ?') || '').trim();
+    if (!name) return;
+  }
+  const slide = templateSlide(tpl, toAscii(name));
+  // L'apparence vide de départ est remplacée ; sinon le modèle s'ajoute à la suite.
+  const blank = slides.length === 1 && !cur().media && cur().kind === 'text' && ['', 'ask me about my hair clip'].includes(cur().text.content);
+  if (!blank && slides.length >= MAX_SLIDES) {
+    setMsg(`Déjà ${MAX_SLIDES} apparences : supprimes-en une pour ajouter ce modèle.`, true);
+    $('templates').close();
+    return;
+  }
+  if (blank) slides[0] = slide;
+  else slides.push(slide);
+  selectSlide(blank ? 0 : slides.length - 1);
+  if (tpl.fx) {
+    if (MAX_FRAMES - framesUsed(current) >= 8) {
+      slide.media = { kind: 'gif', name: `Fond animé (${tpl.name})`, source: BACKGROUNDS[tpl.fx](tpl.bg) };
+      setRadio('fit', 'cover');
+      renderMediaFrames();
+    } else {
+      setMsg('Fond animé laissé de côté : la mémoire de la barrette est pleine.', true);
+    }
+  }
+  updateMediaUi();
+  $('templates').close();
+  setMsg(`Modèle « ${tpl.name} » ajouté. Appuie sur Envoyer pour le mettre sur la barrette.`);
+}
+
 // ---------- envoi ----------
 
 async function send() {
@@ -642,8 +906,13 @@ async function send() {
     setMsg('Envoi…');
     const payload = {
       ...settings,
+      tz: posixTz(),
+      now: Math.floor(Date.now() / 1000), // l'heure du téléphone, pour une barrette sans internet
       slides: slides.map((sl) => ({
         bg: sl.bg,
+        kind: sl.kind,
+        clock: sl.clock,
+        countdown: { ...sl.countdown, label: toAscii(sl.countdown.label), done: toAscii(sl.countdown.done) },
         text: { ...sl.text, content: toAscii(sl.text.content) },
         media: sl.media ? { hash: sl.media.hash } : null,
       })),
@@ -886,7 +1155,14 @@ async function loadCurrent() {
   });
   slides = (s.slides && s.slides.length ? s.slides : [{}]).map((sl) => {
     const d = newSlide();
-    return { bg: sl.bg || d.bg, text: { ...d.text, ...sl.text }, media: null };
+    return {
+      bg: sl.bg || d.bg,
+      kind: sl.kind || 'text',
+      clock: { ...d.clock, ...sl.clock },
+      countdown: { ...d.countdown, ...sl.countdown },
+      text: { ...d.text, ...sl.text },
+      media: null,
+    };
   });
   current = 0;
   renderTabs();

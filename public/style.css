@@ -433,3 +433,18 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; }
 .journal-hint { font-size: 13px; color: #8a857c; margin: 8px 0; }
 .journal pre { margin-top: 10px; max-height: 50vh; overflow: auto; padding: 12px; background: #111; color: #e8e4dc; border-radius: 10px; font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 #journalCopy { font-size: 13px; padding: 6px 12px; }
+
+/* type d'apparence */
+.kind-box { display: grid; gap: 10px; margin: 12px 0 4px; }
+.kind-box input[type="datetime-local"], .kind-box input[type="text"] { width: 100%; }
+
+/* modèles */
+.templates { border: 0; border-radius: 18px; padding: 20px; width: min(720px, 94vw); max-height: 88vh; }
+.templates::backdrop { background: rgba(10, 10, 10, 0.55); }
+.tpl-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+.tpl-head h2 { margin: 0; font-size: 22px; }
+.tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr)); gap: 12px; margin-top: 12px; }
+.tpl { display: grid; gap: 8px; padding: 8px; height: auto; min-height: 0; align-content: start; overflow: visible; white-space: normal; border-radius: 12px; border: 1px solid var(--line); background: transparent; text-align: left; cursor: pointer; font: inherit; }
+.tpl:hover, .tpl:focus-visible { border-color: var(--line-strong); }
+.tpl-thumb { width: 100%; height: auto; aspect-ratio: 320 / 170; border-radius: 8px; display: block; background: #000; }
+.tpl span { font-weight: 600; font-size: 14px; }

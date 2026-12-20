@@ -19,13 +19,15 @@
 #include "driver/rtc_io.h"
 #include "driver/gpio.h"
 #include "mbedtls/sha256.h"
+#include <time.h>
+#include <sys/time.h>
 #include "web_files.h"  // webapp embarquée (générée par tools/embed_web.py)
 
 #ifndef HC_SERVER
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.11.0";
+static const char *FW_VERSION = "0.12.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -119,6 +121,13 @@ struct Slide {
   int textSize = 2;
   int speed = 60;
   int textY = 85;
+  uint8_t kind = 0;    // 0 texte, 1 heure, 2 compte à rebours
+  uint8_t effect = 0;  // 0 aucun, 1 arc-en-ciel, 2 clignote, 3 rebond, 4 vague, 5 machine à écrire, 6 contour
+  bool clockSeconds = false;
+  bool clockDate = false;
+  time_t target = 0;   // fin du compte à rebours (secondes UTC)
+  String cdLabel;      // « Noel dans »
+  String cdDone;       // affiché une fois l'heure passée
   String hash;
   uint8_t *frames = nullptr;  // images en PSRAM, déjà dans l'ordre d'octets du sprite
   int frameCount = 0;
@@ -161,6 +170,32 @@ static String asciiOnly(const String &in) {
   }
   return out;
 }
+
+// ---------------------------------------------------------------- heure
+//
+// L'heure vient d'internet (NTP) quand la barrette est en ligne, sinon du téléphone à
+// chaque envoi (champ « now » de la scène). Le fuseau (« tz », format POSIX) vient du site.
+
+static bool timeValid() { return time(nullptr) > 1735689600; }  // après le 1er janvier 2025
+
+// Heure donnée par le téléphone ou le serveur : on la prend si la nôtre est absente ou fausse.
+static void clockHint(JsonVariant now) {
+  if (!now.is<long long>() && !now.is<double>()) return;
+  time_t t = (time_t)now.as<double>();
+  if (t < 1735689600) return;
+  if (!timeValid() || llabs((long long)(time(nullptr) - t)) > 5) {
+    struct timeval tv = {t, 0};
+    settimeofday(&tv, nullptr);
+  }
+}
+
+static void applyTimezone(const char *tz) {
+  setenv("TZ", (tz && *tz) ? tz : "CET-1CEST,M3.5.0,M10.5.0/3", 1);
+  tzset();
+}
+
+static const char *DAYS_FR[] = {"dim", "lun", "mar", "mer", "jeu", "ven", "sam"};
+static const char *MONTHS_FR[] = {"jan", "fev", "mars", "avr", "mai", "juin", "juil", "aout", "sept", "oct", "nov", "dec"};
 
 static int batteryMillivolts() { return analogReadMilliVolts(PIN_BAT) * 2; }
 
@@ -328,6 +363,7 @@ static void loadScene() {
       settings.flip = doc["flip"] | false;
       settings.stayOnline = doc["stayOnline"] | true;
       settings.autoSwitch = doc["autoSwitch"] | 0;
+      applyTimezone(doc["tz"] | "");
       for (JsonObject js : doc["slides"].as<JsonArray>()) {
         if (slideCount >= MAX_SLIDES) break;
         Slide &sl = slides[slideCount++];
@@ -340,6 +376,17 @@ static void loadScene() {
         sl.speed = constrain((int)(t["speed"] | 60), 0, 240);
         String pos = String(t["position"] | "center");
         sl.textY = pos == "top" ? 30 : pos == "bottom" ? 140 : 85;
+        static const char *EFFECTS[] = {"none", "rainbow", "blink", "bounce", "wave", "typewriter", "outline"};
+        String effect = String(t["effect"] | "none");
+        sl.effect = 0;
+        for (int e = 0; e < 7; e++) if (effect == EFFECTS[e]) sl.effect = e;
+        String kind = String(js["kind"] | "text");
+        sl.kind = kind == "clock" ? 1 : kind == "countdown" ? 2 : 0;
+        sl.clockSeconds = js["clock"]["seconds"] | false;
+        sl.clockDate = js["clock"]["date"] | false;
+        sl.target = (time_t)(js["countdown"]["target"] | 0.0);
+        sl.cdLabel = asciiOnly(String(js["countdown"]["label"] | ""));
+        sl.cdDone = asciiOnly(String(js["countdown"]["done"] | ""));
         if (!js["media"].isNull()) sl.hash = String(js["media"]["hash"] | "");
         // Deux apparences peuvent partager le même média : on ne le charge qu'une fois.
         if (sl.hash.length()) {
@@ -516,6 +563,7 @@ static void removeUnusedAssets(const String *keep, int keepCount) {
 static uint32_t applyPayload(WiFiClientSecure &client, const String &body, uint32_t current) {
   JsonDocument doc;
   if (deserializeJson(doc, body)) return current;
+  clockHint(doc["now"]);
   uint32_t v = doc["v"] | 0;
   if (v == 0 || v == current) return current;
 
@@ -650,6 +698,11 @@ static void netTask(void *) {
         syncRequested = false;
         continue;
       }
+    }
+    if (!wifiOnline) {
+      // Dès qu'on a internet, l'heure se règle toute seule (et reste juste ensuite).
+      const char *tz = getenv("TZ");
+      configTzTime(tz ? tz : "CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.google.com");
     }
     wifiOnline = true;
 
@@ -911,6 +964,8 @@ static String applySceneJson(const String &body) {
   Preferences lprefs;
   JsonDocument doc;
   if (deserializeJson(doc, body)) return "JSON invalide.";
+  clockHint(doc["now"]);
+  doc.remove("now");  // l'heure du téléphone ne se garde pas : elle serait fausse au prochain démarrage
   JsonArray list = doc["slides"].as<JsonArray>();
   if (list.isNull() || list.size() < 1 || list.size() > MAX_SLIDES) return "Entre 1 et 8 apparences.";
   String hashes[MAX_SLIDES];
@@ -1716,6 +1771,7 @@ void setup() {
   }
 
   logMutex = xSemaphoreCreateMutex();
+  applyTimezone("");
   hcLog(String("Démarrage, firmware ") + FW_VERSION + ", id " + deviceId);
   WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { wifiReason = info.wifi_sta_disconnected.reason; },
                ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
@@ -1931,6 +1987,83 @@ static const GFXfont *fontFor(int size) {
   return &FreeSansBold24pt7b;
 }
 
+// Texte affiché par une apparence : le sien, l'heure, ou le compte à rebours.
+static String slideText(const Slide &sl) {
+  if (sl.kind == 0) return sl.text;
+  if (!timeValid()) return sl.kind == 1 ? String("--:--") : sl.cdLabel + " ...";
+  time_t now = time(nullptr);
+  char buf[48];
+  if (sl.kind == 1) {
+    struct tm lt;
+    localtime_r(&now, &lt);
+    snprintf(buf, sizeof(buf), sl.clockSeconds ? "%02d:%02d:%02d" : "%02d:%02d", lt.tm_hour, lt.tm_min, lt.tm_sec);
+    String out = buf;
+    if (sl.clockDate) out += String("  ") + DAYS_FR[lt.tm_wday] + " " + lt.tm_mday + " " + MONTHS_FR[lt.tm_mon];
+    return out;
+  }
+  long long left = (long long)sl.target - now;
+  if (left <= 0) return sl.cdDone.length() ? sl.cdDone : sl.cdLabel;
+  int d = left / 86400, h = left / 3600 % 24, m = left / 60 % 60, sec = left % 60;
+  if (d > 0) snprintf(buf, sizeof(buf), "%dj %02dh %02dm", d, h, m);
+  else snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, sec);
+  return sl.cdLabel.length() ? sl.cdLabel + " " + buf : String(buf);
+}
+
+static uint16_t hue565(int h) {
+  h = ((h % 360) + 360) % 360;
+  int x = 255 * (60 - abs(h % 120 - 60)) / 60;
+  int r = h < 60 ? 255 : h < 120 ? x : h < 240 ? 0 : h < 300 ? x : 255;
+  int g = h < 60 ? x : h < 180 ? 255 : h < 240 ? x : 0;
+  int b = h < 120 ? 0 : h < 180 ? x : h < 300 ? 255 : x;
+  return tft.color565(r, g, b);
+}
+
+// Dessine le texte avec son effet. x : bord gauche, y : milieu de la ligne.
+static void drawSlideText(const Slide &sl, const String &txt, int x, int y, bool shadow, uint32_t now, uint32_t since) {
+  String shown = txt;
+  switch (sl.effect) {
+    case 2:  // clignote
+      if ((now / 450) % 2) return;
+      break;
+    case 3:  // rebond
+      y -= (int)(fabsf(sinf(now / 220.0f)) * 14);
+      break;
+    case 5: {  // machine à écrire : les lettres arrivent une à une, puis on recommence
+      int n = (int)((now - since) / 110) % (int)(txt.length() + 20);
+      shown = txt.substring(0, min<int>(n, txt.length()));
+      break;
+    }
+  }
+  spr.setTextDatum(ML_DATUM);
+  if (sl.effect == 1 || sl.effect == 4) {  // arc-en-ciel et vague : lettre par lettre
+    int cx = x;
+    for (int i = 0; i < (int)shown.length(); i++) {
+      String ch = shown.substring(i, i + 1);
+      int cy = y + (sl.effect == 4 ? (int)(sinf(now / 180.0f + i * 0.55f) * 9) : 0);
+      if (shadow) {
+        spr.setTextColor(TFT_BLACK);
+        spr.drawString(ch, cx + 2, cy + 2);
+      }
+      spr.setTextColor(sl.effect == 1 ? hue565(i * 24 + now / 8) : sl.textColor);
+      spr.drawString(ch, cx, cy);
+      cx += spr.textWidth(ch);
+    }
+    return;
+  }
+  if (sl.effect == 6) {  // contour : le texte se lit sur n'importe quel fond
+    uint16_t edge = sl.textColor == TFT_BLACK ? TFT_WHITE : TFT_BLACK;
+    spr.setTextColor(edge);
+    for (int dx = -2; dx <= 2; dx += 2)
+      for (int dy = -2; dy <= 2; dy += 2)
+        if (dx || dy) spr.drawString(shown, x + dx, y + dy);
+  } else if (shadow) {
+    spr.setTextColor(TFT_BLACK);
+    spr.drawString(shown, x + 2, y + 2);
+  }
+  spr.setTextColor(sl.textColor);
+  spr.drawString(shown, x, y);
+}
+
 void loop() {
   static int frame = 0;
   static uint32_t frameStarted = 0;
@@ -2031,10 +2164,18 @@ void loop() {
   }
 
   Slide &sl = slides[currentSlide];
+  static String shownText;
+  String txt = slideText(sl);  // l'heure et le décompte changent d'eux-mêmes
+  if (!slideChanged && txt != shownText) {
+    spr.setFreeFont(fontFor(sl.textSize));
+    textW = spr.textWidth(txt);
+    shownText = txt;
+  }
   if (slideChanged) {
     slideChanged = false;
     spr.setFreeFont(fontFor(sl.textSize));
-    textW = spr.textWidth(sl.text);
+    textW = spr.textWidth(txt);
+    shownText = txt;
     textX = SCREEN_W;
     frame = 0;
     frameStarted = now;
@@ -2056,7 +2197,7 @@ void loop() {
     spr.fillSprite(sl.bg);
   }
 
-  if (sl.textShow && sl.text.length()) {
+  if (sl.textShow && txt.length()) {
     int x;
     if (sl.speed > 0) {
       textX -= sl.speed * dt;
@@ -2066,13 +2207,7 @@ void loop() {
       x = (SCREEN_W - textW) / 2;
     }
     spr.setFreeFont(fontFor(sl.textSize));
-    spr.setTextDatum(ML_DATUM);
-    if (frames) {
-      spr.setTextColor(TFT_BLACK);
-      spr.drawString(sl.text, x + 2, sl.textY + 2);
-    }
-    spr.setTextColor(sl.textColor);
-    spr.drawString(sl.text, x, sl.textY);
+    drawSlideText(sl, txt, x, sl.textY, frames != nullptr, now, slideStarted);
   }
 
   // « 2/4 » quelques instants après un changement d'apparence.

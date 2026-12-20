@@ -122,6 +122,12 @@ le site affiche toujours ce qu'il y a réellement sur la barrette.
 
 Au premier allumage, la barrette se présente en quelques écrans animés (ce qu'elle est, ses
 boutons, sa batterie), puis affiche le QR pour la relier à un téléphone : pratique pour l'offrir.
+**Apparences** : un texte (avec effet : arc-en-ciel, vague, rebond, clignotement, machine à écrire,
+contour), l'**heure** (avec secondes ou date) ou un **compte à rebours** (« Noel dans 4j 03h 12m », puis
+un message le jour J). La barrette se met à l'heure par internet, ou avec le téléphone à chaque envoi.
+Le bouton **Modèles** du site ajoute des apparences toutes faites (Noël, nouvel an, anniversaire, cœurs,
+heure, badge prénom), avec des fonds animés dessinés par le site.
+
 Pour offrir une barrette déjà configurée, choisis « Mode cadeau » dans le menu : elle s'éteint, et la
 présentation se relance au prochain allumage.
 
