@@ -252,6 +252,8 @@ function publicStatus(dev) {
     syncedVersion: dev.syncedVersion ?? null,
     version: dev.version,
     scene: dev.scene,
+    log: dev.log || [],
+    logAt: dev.logAt || null,
   };
 }
 
@@ -279,6 +281,9 @@ function noteDeviceSeen(dev, url) {
   if (Number.isFinite(synced)) dev.syncedVersion = synced;
   dev.charging = url.searchParams.get('usb') === '1';
 }
+
+// Dernière trace de refus par barrette et action (une ligne toutes les 10 min au plus).
+const refusals = new Map();
 
 // Routes de l'API : /api/d/<id>/<action>[/<hash>]
 async function handleApi(req, res, url) {
@@ -312,7 +317,27 @@ async function handleApi(req, res, url) {
     return send(res, 200, devicePayload(dev));
   }
 
-  authorize(req, dev);
+  try {
+    authorize(req, dev);
+  } catch (err) {
+    // Trace côté serveur : aide à comprendre une barrette ou un téléphone qui n'arrive pas à se lier.
+    const k = `${id}:${action}`;
+    if (Date.now() - (refusals.get(k) || 0) > 10 * 60 * 1000) {
+      refusals.set(k, Date.now());
+      console.log(`Refus ${req.method} ${action} pour ${id} : ${dev ? 'clé invalide' : 'barrette jamais annoncée'}`);
+    }
+    throw err;
+  }
+
+  // La barrette envoie son journal (les dernières lignes depuis le précédent envoi).
+  if (action === 'log' && req.method === 'POST') {
+    const body = await readJson(req);
+    const lines = Array.isArray(body.lines) ? body.lines.filter((l) => typeof l === 'string').map((l) => l.slice(0, 200)) : [];
+    dev.log = (body.reset ? [] : dev.log || []).concat(lines).slice(-80);
+    dev.logAt = Date.now();
+    await saveDevice(dev);
+    return send(res, 200, { ok: true });
+  }
 
   // La barrette attend une nouvelle scène (long polling).
   if (action === 'poll' && req.method === 'GET') {

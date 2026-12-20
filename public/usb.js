@@ -17,12 +17,21 @@ class HairclipUsb {
     this.pending = null;
     this.queue = Promise.resolve(); // une commande à la fois
     this.onDisconnect = () => {};
+    this.onLog = () => {}; // étapes et lignes inattendues, pour le journal du site
   }
 
   async connect() {
     // 0x303a : identifiant USB d'Espressif (ESP32-S3).
     this.port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
-    await this.port.open({ baudRate: 115200, bufferSize: 65536 });
+    const info = this.port.getInfo();
+    this.onLog(`USB : port choisi (VID 0x${(info.usbVendorId || 0).toString(16)}, PID 0x${(info.usbProductId || 0).toString(16)})`);
+    try {
+      await this.port.open({ baudRate: 115200, bufferSize: 65536 });
+    } catch (err) {
+      this.onLog(`USB : ouverture impossible (${err.message}). Un autre onglet ou logiciel utilise peut-être le port.`);
+      throw err;
+    }
+    this.onLog('USB : port ouvert, demande de l’état…');
     // RTS levé + DTR baissé redémarre l'ESP32-S3 : on garde RTS bas, à l'ouverture comme à la fermeture.
     await this.port.setSignals({ requestToSend: false, dataTerminalReady: true }).catch(() => {});
     this.reader = this.port.readable.getReader();
@@ -35,11 +44,16 @@ class HairclipUsb {
     let lastErr;
     for (let i = 0; i < 4; i++) {
       try {
-        return await this.status(2500);
+        const st = await this.status(2500);
+        this.onLog(`USB : la barrette répond (firmware ${st.fw || '?'})`);
+        return st;
       } catch (err) {
         lastErr = err;
+        this.onLog(`USB : essai ${i + 1}/4 sans réponse (${err.message})`);
       }
     }
+    if (this.noise) this.onLog('USB : la barrette envoie des données mais pas les réponses attendues : firmware trop ancien, ou carte en mode flash (écran noir).');
+    else this.onLog('USB : aucune donnée reçue. Câble de charge seulement, firmware trop ancien, ou carte figée : appuie sur RST.');
     throw lastErr;
   }
 
@@ -84,9 +98,12 @@ class HairclipUsb {
           try {
             return JSON.parse(line.slice(1));
           } catch {
+            this.onLog('USB : réponse illisible (octets perdus sur le câble)');
             continue;
           }
         }
+        // Ligne inattendue : texte de démarrage, mode flash, ancien firmware… on la garde au journal.
+        if (line && (this.noise = (this.noise || 0) + 1) <= 20) this.onLog(`USB reçu : ${line.slice(0, 160)}`);
         continue;
       }
       await this.fill(timeout);

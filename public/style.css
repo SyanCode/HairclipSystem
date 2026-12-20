@@ -425,3 +425,11 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; }
 }
 
 .pair-note { margin-top: 14px; font-size: 14px; color: var(--muted, #9a958c); max-width: 46ch; }
+
+/* journal : repliable, en bas de page */
+.journal { margin: 32px 0 24px; border-top: 1px solid var(--line, #ddd); padding-top: 16px; }
+.journal summary { cursor: pointer; font-weight: 600; }
+.journal summary span { color: #c5302d; font-weight: 500; }
+.journal-hint { font-size: 13px; color: #8a857c; margin: 8px 0; }
+.journal pre { margin-top: 10px; max-height: 50vh; overflow: auto; padding: 12px; background: #111; color: #e8e4dc; border-radius: 10px; font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+#journalCopy { font-size: 13px; padding: 6px 12px; }

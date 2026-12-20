@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.9.0";
+static const char *FW_VERSION = "0.9.1";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -62,6 +62,53 @@ volatile uint32_t lastServerOk = 0;
 // État du Wi-Fi externe, affiché dans l'appli en direct.
 volatile int wifiState = 0;  // 0 aucun réseau enregistré, 1 connexion, 2 connectée, 3 échec, 4 aucun réseau connu à portée
 char wifiTried[33] = "";
+
+// ---------------------------------------------------------------- journal
+//
+// Les 40 derniers événements, horodatés depuis l'allumage. Lisibles sur le site
+// (USB, Wi-Fi direct, ou par le serveur quand la barrette y arrive).
+static const int LOG_LINES = 40;
+static String logBuf[LOG_LINES];
+static int logHead = 0;
+static int logCount = 0;
+static volatile uint32_t logSeq = 0;  // nombre total de lignes écrites
+static SemaphoreHandle_t logMutex = nullptr;
+
+static void hcLog(const String &msg) {
+  uint32_t t = millis() / 1000;
+  char stamp[16];
+  snprintf(stamp, sizeof(stamp), "%02lu:%02lu:%02lu ", (unsigned long)(t / 3600), (unsigned long)(t / 60 % 60), (unsigned long)(t % 60));
+  if (logMutex) xSemaphoreTake(logMutex, portMAX_DELAY);
+  logBuf[logHead] = String(stamp) + msg;
+  logHead = (logHead + 1) % LOG_LINES;
+  if (logCount < LOG_LINES) logCount++;
+  logSeq++;
+  if (logMutex) xSemaphoreGive(logMutex);
+}
+
+// Les lignes du journal, de la plus ancienne à la plus récente (les `since` dernières au plus).
+template <typename T>
+static void logInto(T arr, uint32_t since = 0) {
+  if (logMutex) xSemaphoreTake(logMutex, portMAX_DELAY);
+  int n = logCount;
+  if (since) n = min<int>(n, logSeq - since);
+  for (int i = logCount - n; i < logCount; i++) arr.add(logBuf[(logHead - logCount + i + LOG_LINES) % LOG_LINES]);
+  if (logMutex) xSemaphoreGive(logMutex);
+}
+
+// Raison d'une déconnexion Wi-Fi, en clair.
+static volatile int wifiReason = 0;
+static String wifiReasonText(int r) {
+  switch (r) {
+    case 2: case 15: case 202: case 204: return "mot de passe refusé";
+    case 201: return "réseau introuvable";
+    case 203: return "association refusée par la box";
+    case 200: return "signal perdu";
+    case 8: return "déconnectée par la barrette";
+    case 0: return "délai dépassé";
+    default: return "code " + String(r);
+  }
+}
 
 struct Slide {
   uint16_t bg = TFT_BLACK;
@@ -341,6 +388,7 @@ static bool connectWifi() {
   }
   prefs.end();
   if (count == 0) {
+    if (wifiState != 0) hcLog("Wi-Fi : aucun réseau enregistré");
     wifiState = 0;
     return false;
   }
@@ -358,17 +406,27 @@ static bool connectWifi() {
       }
     }
   }
+  String seen;
+  for (int i = 0; i < found && i < 8; i++) seen += (i ? ", " : "") + WiFi.SSID(i);
   WiFi.scanDelete();
   if (best < 0) {
+    String known;
+    for (int k = 0; k < count; k++) known += (k ? ", " : "") + ssids[k];
+    hcLog("Wi-Fi : aucun réseau connu à portée (enregistrés : " + known + ")");
+    hcLog("Wi-Fi : " + String(found) + " réseaux vus" + (found ? " : " + seen : "") + " (2,4 GHz seulement)");
     wifiState = 4;
     return false;
   }
 
   strlcpy(wifiTried, ssids[best].c_str(), sizeof(wifiTried));
   wifiState = 1;
+  hcLog("Wi-Fi : connexion à " + ssids[best] + " (" + String(bestRssi) + " dBm)");
+  wifiReason = 0;
   WiFi.begin(ssids[best].c_str(), passes[best].c_str());
   for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(250);
   bool ok = WiFi.status() == WL_CONNECTED;
+  if (ok) hcLog("Wi-Fi : connectée, adresse " + WiFi.localIP().toString());
+  else hcLog("Wi-Fi : échec (" + wifiReasonText(wifiReason) + ")");
   if (!ok) WiFi.disconnect();
   wifiState = ok ? 2 : 3;
   return ok;
@@ -572,6 +630,7 @@ static void netTask(void *) {
   uint32_t version = prefs.getUInt("v", 0);
   prefs.end();
   bool helloDone = false;
+  uint32_t logSent = 0;
 
   for (;;) {
     if (WiFi.status() != WL_CONNECTED) {
@@ -603,7 +662,25 @@ static void netTask(void *) {
       http.addHeader("Content-Type", "application/json");
       code = http.POST(String("{\"fw\":\"") + FW_VERSION + "\"}");
       helloDone = code == 200;
+      if (helloDone) hcLog("Serveur : connectée à " + String(HC_SERVER));
+      else hcLog("Serveur : échec de l'annonce (" + (code < 0 ? HTTPClient::errorToString(code) : "HTTP " + String(code)) + ")");
     } else {
+      // Le journal part au serveur quand il a bougé : le site l'affiche à distance.
+      if (logSeq != logSent) {
+        uint32_t upTo = logSeq;
+        JsonDocument lj;
+        logInto(lj["lines"].to<JsonArray>(), logSent ? logSent : 0);
+        lj["reset"] = logSent == 0;
+        String payload;
+        serializeJson(lj, payload);
+        HTTPClient lh;
+        lh.setTimeout(10000);
+        lh.begin(client, apiUrl("log"));
+        lh.addHeader("Authorization", "Bearer " + token);
+        lh.addHeader("Content-Type", "application/json");
+        if (lh.POST(payload) == 200) logSent = upTo;
+        lh.end();
+      }
       // Long polling : le serveur répond dès qu'une scène change (25 s max).
       http.setTimeout(35000);
       http.begin(client, apiUrl("poll") + telemetry(version));
@@ -626,6 +703,7 @@ static void netTask(void *) {
       version = applyPayload(client, body, version);
       // Mode économie : on coupe le Wi-Fi une fois à jour, jusqu'au prochain appui.
       if (!settings.stayOnline && !reloadScene) {
+        hcLog("À jour, Wi-Fi coupé jusqu'au prochain appui (économie)");
         WiFi.disconnect(true);
         if (!apActive) WiFi.mode(WIFI_OFF);
         wifiOnline = false;
@@ -634,11 +712,13 @@ static void netTask(void *) {
         syncRequested = false;
       }
     } else if (code == 401) {
+      hcLog("Serveur : barrette inconnue, nouvelle annonce");
       // Le serveur ne connaît plus cette barrette (données perdues, nouveau serveur) :
       // on se réannonce, ce qui la réenregistre avec la même clé.
       helloDone = false;
       delay(5000);
     } else {
+      if (helloDone) hcLog("Serveur : " + (code < 0 ? HTTPClient::errorToString(code) : "HTTP " + String(code)));
       delay(3000);
     }
   }
@@ -730,6 +810,7 @@ static void buildLocalStatus(JsonDocument &d) {
   d["pair"] = deviceId + "-" + token;
   d["server"] = HC_SERVER;
   addWifiState(d);
+  logInto(d["log"].to<JsonArray>());
   lprefs.begin("hc", true);
   d["version"] = lprefs.getUInt("v", 0);
   lprefs.end();
@@ -1034,6 +1115,7 @@ static void startDirect() {
   web.begin();
   lastStationSeen = millis();
   apActive = true;
+  hcLog("Wi-Fi direct allumé : " + apName());
 }
 
 static void stopDirect() {
@@ -1046,6 +1128,7 @@ static void stopDirect() {
   lprefs.end();
   WiFi.mode(hasNetworks ? WIFI_STA : WIFI_OFF);
   apActive = false;
+  hcLog("Wi-Fi direct éteint");
   directPage = -1;
 }
 
@@ -1606,6 +1689,11 @@ void setup() {
     apRequested = true;
     directPage = 0;
   }
+
+  logMutex = xSemaphoreCreateMutex();
+  hcLog(String("Démarrage, firmware ") + FW_VERSION + ", id " + deviceId);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { wifiReason = info.wifi_sta_disconnected.reason; },
+               ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
 
   xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(localTask, "local", 12288, nullptr, 1, nullptr, 0);

@@ -57,6 +57,29 @@ if (fromHash) {
 }
 device = LOCAL ? { id: 'local' } : storage('get');
 
+// ---------- journal ----------
+
+// Ce que fait la page (appels, USB, erreurs) et le journal de la barrette, affichés dans « Journal ».
+const pageLog = [];
+let deviceLog = { lines: [], source: '' };
+function logLine(msg) {
+  const t = new Date().toLocaleTimeString('fr-FR');
+  pageLog.push(`${t} ${msg}`);
+  if (pageLog.length > 150) pageLog.shift();
+  renderJournal();
+}
+function renderJournal() {
+  const box = $('journalText');
+  if (!box) return;
+  const dev = deviceLog.lines.length
+    ? `— Barrette (${deviceLog.source}) —\n${deviceLog.lines.join('\n')}`
+    : `— Barrette —\n${deviceLog.source || 'Pas encore de journal : il arrive par USB, en Wi-Fi direct, ou par le serveur une fois la barrette connectée.'}`;
+  box.textContent = `${dev}\n\n— Cette page —\n${pageLog.join('\n') || 'rien pour l’instant'}`;
+  $('journalCount').textContent = pageLog.some((l) => /échec|erreur|impossible|refus|sans réponse|jamais/i.test(l)) ? '· à regarder' : '';
+}
+window.addEventListener('error', (e) => logLine(`Erreur de la page : ${e.message}`));
+window.addEventListener('unhandledrejection', (e) => logLine(`Erreur : ${e.reason?.message || e.reason}`));
+
 // ---------- API ----------
 
 // Liaison USB en cours (Web Serial), sinon null.
@@ -86,6 +109,7 @@ async function api(method, action, body) {
   if (!res.ok) {
     const err = new Error((data && data.error) || `Erreur ${res.status}`);
     err.status = res.status;
+    logLine(`Serveur : ${method} ${action} → ${res.status} ${err.message}`);
     throw err;
   }
   return data;
@@ -798,7 +822,16 @@ function ago(ts) {
 }
 
 function showStatus(st) {
+  const first = !lastStatus;
   lastStatus = st;
+  if (Array.isArray(st.log)) {
+    const src = st.usb ? 'par USB' : st.local ? 'en Wi-Fi direct' : st.logAt ? `reçu par le serveur il y a ${ago(st.logAt)}` : 'serveur';
+    deviceLog = { lines: st.log, source: src };
+  } else if (!st.usb && !st.local) {
+    deviceLog = { lines: [], source: `Le firmware ${st.fw || 'de la barrette'} n’envoie pas encore de journal (v0.9.1 ou plus).` };
+  }
+  if (first) logLine(`État reçu : ${st.usb ? 'USB' : st.local ? 'Wi-Fi direct' : 'serveur'}, firmware ${st.fw || '?'}, ${st.online ? 'en ligne' : `vue il y a ${ago(st.lastSeen)}`}`);
+  renderJournal();
   $('status').hidden = false;
   $('statusDot').classList.toggle('on', st.online);
   $('statusText').textContent = st.usb ? 'en USB' : st.local ? 'en direct' : st.online ? 'en ligne' : `hors ligne · ${ago(st.lastSeen)}`;
@@ -825,6 +858,8 @@ async function loadCurrent() {
   } catch (err) {
     if (err.status === 401) {
       setMsg('Cette barrette ne s’est encore jamais connectée au serveur. Allume-la et vérifie son Wi-Fi.', true);
+      deviceLog = { lines: [], source: `Le serveur n’a jamais eu de nouvelles de la barrette ${device.id}. Elle n’arrive pas à sortir sur internet : branche-la en USB ou passe en Wi-Fi direct pour lire son journal (raison exacte de l’échec Wi-Fi).` };
+      renderJournal();
       return;
     }
     throw err;
@@ -947,6 +982,7 @@ function startEditor() {
 
 async function connectUsb() {
   const link = new HairclipUsb();
+  link.onLog = logLine;
   link.onDisconnect = () => {
     usb = null;
     setMsg('Barrette débranchée.', true);
@@ -967,6 +1003,12 @@ async function connectUsb() {
 }
 
 function start() {
+  $('journalCopy')?.addEventListener('click', async () => {
+    await navigator.clipboard?.writeText($('journalText').textContent).catch(() => {});
+    $('journalCopy').textContent = 'Copié';
+    setTimeout(() => ($('journalCopy').textContent = 'Copier'), 1500);
+  });
+  logLine(`Page ouverte : ${LOCAL ? 'Wi-Fi direct' : device ? `barrette ${device.id} associée` : 'aucune barrette associée'}`);
   if (!LOCAL && window.HairclipUsb && HairclipUsb.supported()) {
     $('usbPair').hidden = false;
     $('usbPairBtn').addEventListener('click', connectUsb);
