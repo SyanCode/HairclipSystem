@@ -3,15 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Hairclip — ce qu'affiche ta barrette</title>
-  <meta name="description" content="Change ce qu'affiche ta barrette Hairclip : texte défilant, GIF, photo ou extrait de vidéo, envoyé en Wi-Fi.">
-  <meta name="theme-color" content="#ededea">
+  <title>Hairclip · l’écran de ta barrette</title>
+  <meta name="description" content="Change ce qu’affiche ta barrette Hairclip depuis ton téléphone ou ton ordinateur : texte qui défile, GIF, photo ou extrait de vidéo, en Wi-Fi direct, en USB ou à distance.">
+  <meta name="theme-color" content="#f4f4f3">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header class="top">
-    <h1 class="brand">Hairclip</h1>
+    <a class="brand" href="/">hairclip</a>
     <div id="status" class="status" hidden>
       <span class="dot" id="statusDot"></span>
       <span id="statusText">…</span>
@@ -21,152 +22,181 @@
 
   <main>
     <section id="pair" class="pair" hidden>
-      <h2>Associer ta barrette</h2>
-      <p>Le plus simple, sans rien associer : utilise la barrette en direct.</p>
-      <ol>
-        <li>Appuie sur le bouton <span class="mono">BOOT</span> de la barrette : elle allume son propre Wi-Fi et affiche un QR code.</li>
-        <li>Scanne-le pour rejoindre le Wi-Fi <span class="mono">Hairclip-…</span>, puis appuie encore sur <span class="mono">BOOT</span> et scanne le second QR (ou ouvre <span class="mono">192.168.4.1</span>).</li>
-      </ol>
-      <p>Pour changer l'affichage depuis ce site, même loin de la barrette : dans l'appli en direct, touche « Utiliser aussi à distance ». La barrette doit alors connaître un Wi-Fi (box ou partage de connexion).</p>
-      <div id="usbPair" class="usb-box" hidden>
-        <p><strong>La barrette est branchée à cet ordinateur ?</strong> Modifie-la directement par le câble USB, sans Wi-Fi ni appairage.</p>
-        <button type="button" id="usbPairBtn" class="primary">Brancher en USB</button>
-        <p id="usbErr" class="error" role="alert"></p>
+      <div class="pair-text">
+        <h1>Change l’écran de ta barrette depuis ton téléphone</h1>
+        <p class="lead">Sans appli ni compte. La barrette crée son propre Wi-Fi et sert elle-même cette page.</p>
+
+        <ol class="steps">
+          <li><span>Appuie sur <kbd>BOOT</kbd> : la barrette affiche un QR code.</span></li>
+          <li><span>Scanne-le pour rejoindre son Wi-Fi, puis appuie encore sur <kbd>BOOT</kbd> et scanne le second.</span></li>
+        </ol>
+
+        <div id="usbPair" class="usb-box" hidden>
+          <p><strong>Branchée à cet ordinateur ?</strong> Modifie-la par le câble, sans Wi-Fi.</p>
+          <button type="button" id="usbPairBtn" class="primary">Brancher en USB</button>
+          <p id="usbErr" class="error" role="alert"></p>
+        </div>
+
+        <form id="pairForm" class="pair-form">
+          <label for="pairCode">Déjà en Wi-Fi direct ? Colle le lien « Utiliser aussi à distance » pour la modifier d’ici.</label>
+          <div class="row">
+            <input id="pairCode" autocomplete="off" spellcheck="false" placeholder="https://hairclip.sxncorp.fr/#pair=…">
+            <button type="submit">Associer</button>
+          </div>
+          <p id="pairErr" class="error" role="alert"></p>
+        </form>
       </div>
 
-      <form id="pairForm" class="pair-form">
-        <label for="pairCode">Ou colle le lien du QR code</label>
-        <input id="pairCode" autocomplete="off" spellcheck="false" placeholder="https://hairclip.sxncorp.fr/#pair=…">
-        <button type="submit">Associer</button>
-        <p id="pairErr" class="error" role="alert"></p>
-      </form>
+      <div class="pair-visual" aria-hidden="true">
+        <div class="clip">
+          <div class="plate">
+            <div class="board">
+              <span class="port"></span>
+              <canvas id="demo" width="320" height="170"></canvas>
+              <span class="keys"><i></i><i></i></span>
+            </div>
+          </div>
+          <div class="bar"></div>
+        </div>
+      </div>
     </section>
 
-    <section id="editor" hidden>
-      <div id="onboarding" class="onboarding" hidden>
-        <h2>Connecter la barrette à un Wi-Fi ?</h2>
-        <p>C'est facultatif. Avec le Wi-Fi de la maison ou le partage de connexion de ton téléphone, tu pourras aussi changer l'affichage à distance, depuis hairclip.sxncorp.fr. Sans Wi-Fi, tout marche ici, en direct.</p>
-        <div class="row">
-          <button type="button" id="obYes" class="primary">Choisir un Wi-Fi</button>
-          <button type="button" id="obLater" class="ghost">Plus tard</button>
+    <section id="editor" class="editor" hidden>
+      <div class="stage">
+        <div class="slides-bar">
+          <div id="slideTabs" class="slide-tabs" role="tablist" aria-label="Apparences"></div>
+          <button type="button" id="addSlide" class="ghost add-slide" aria-label="Ajouter une apparence">Ajouter</button>
         </div>
+
+        <div class="clip">
+          <div class="plate">
+            <div class="board">
+              <span class="port"></span>
+              <canvas id="preview" width="320" height="170" aria-label="Aperçu de l’écran de la barrette"></canvas>
+              <span class="keys" aria-hidden="true"><i></i><i></i></span>
+            </div>
+          </div>
+          <div class="bar"></div>
+        </div>
+
+        <p class="keys-help"><kbd>IO14</kbd> apparence suivante, maintenu 3 s pour éteindre · <kbd>BOOT</kbd> Wi-Fi direct</p>
       </div>
 
-      <p id="syncNote" class="sync-note" hidden></p>
-
-      <div class="slides-bar">
-        <div id="slideTabs" class="slide-tabs" role="tablist" aria-label="Apparences"></div>
-        <button type="button" id="addSlide" class="ghost add-slide" aria-label="Ajouter une apparence">+ Ajouter</button>
-      </div>
-
-      <div class="preview-wrap">
-        <canvas id="preview" width="320" height="170" aria-label="Aperçu de l'écran de la barrette"></canvas>
-      </div>
-
-      <fieldset>
-        <legend>Fond</legend>
-        <div class="row">
-          <label class="file-btn">
-            <input type="file" id="file" accept="image/*,video/*">
-            <span>Photo, GIF ou vidéo</span>
-          </label>
-          <button type="button" id="clearMedia" class="ghost" hidden>Retirer</button>
-        </div>
-        <p id="mediaInfo" class="hint"></p>
-
-        <div id="fitRow" class="seg" role="radiogroup" aria-label="Cadrage" hidden>
-          <label><input type="radio" name="fit" value="cover" checked><span>Remplir</span></label>
-          <label><input type="radio" name="fit" value="contain"><span>Tout voir</span></label>
-        </div>
-
-        <div id="videoRow" class="video-row" hidden>
-          <label for="vStart">Début <output id="vStartOut">0 s</output></label>
-          <input type="range" id="vStart" min="0" max="10" step="0.1" value="0">
-          <label for="vLen">Durée <output id="vLenOut">3 s</output></label>
-          <input type="range" id="vLen" min="1" max="4" step="0.5" value="3">
-        </div>
-
-        <label class="inline">Couleur de fond <input type="color" id="bg" value="#000000"></label>
-        <p id="budget" class="hint"></p>
-      </fieldset>
-
-      <fieldset>
-        <legend>Texte</legend>
-        <label class="switch"><input type="checkbox" id="textShow" checked><span>Afficher un texte</span></label>
-        <input type="text" id="textContent" maxlength="200" placeholder="Ton texte" aria-label="Texte affiché">
-        <p class="hint">La police de l'écran n'a pas d'accents ni d'emojis : ils sont simplifiés (é devient e).</p>
-        <div class="grid2">
-          <label class="inline">Couleur <input type="color" id="textColor" value="#ffffff"></label>
-          <div class="seg small" role="radiogroup" aria-label="Taille du texte">
-            <label><input type="radio" name="size" value="1"><span>S</span></label>
-            <label><input type="radio" name="size" value="2" checked><span>M</span></label>
-            <label><input type="radio" name="size" value="3"><span>L</span></label>
+      <div class="controls">
+        <div id="onboarding" class="onboarding" hidden>
+          <h2>Connecter la barrette à un Wi-Fi ?</h2>
+          <p>Facultatif. Avec ta box ou le partage de connexion de ton téléphone, tu pourras aussi la modifier à distance. Sans Wi-Fi, tout marche ici, en direct.</p>
+          <div class="row">
+            <button type="button" id="obYes" class="primary">Choisir un Wi-Fi</button>
+            <button type="button" id="obLater" class="ghost">Plus tard</button>
           </div>
         </div>
-        <label for="speed">Défilement <output id="speedOut"></output></label>
-        <input type="range" id="speed" min="0" max="240" step="10" value="60">
-        <div class="seg" role="radiogroup" aria-label="Position du texte">
-          <label><input type="radio" name="pos" value="top"><span>Haut</span></label>
-          <label><input type="radio" name="pos" value="center" checked><span>Milieu</span></label>
-          <label><input type="radio" name="pos" value="bottom"><span>Bas</span></label>
+
+        <p id="syncNote" class="sync-note" hidden></p>
+
+        <fieldset>
+          <legend>Fond</legend>
+          <div class="row">
+            <label class="file-btn">
+              <input type="file" id="file" accept="image/*,video/*">
+              <span>Photo, GIF ou vidéo</span>
+            </label>
+            <button type="button" id="clearMedia" class="ghost" hidden>Retirer</button>
+          </div>
+          <p id="mediaInfo" class="hint"></p>
+
+          <div id="fitRow" class="seg" role="radiogroup" aria-label="Cadrage" hidden>
+            <label><input type="radio" name="fit" value="cover" checked><span>Remplir</span></label>
+            <label><input type="radio" name="fit" value="contain"><span>Tout voir</span></label>
+          </div>
+
+          <div id="videoRow" class="video-row" hidden>
+            <label for="vStart">Début <output id="vStartOut">0 s</output></label>
+            <input type="range" id="vStart" min="0" max="10" step="0.1" value="0">
+            <label for="vLen">Durée <output id="vLenOut">3 s</output></label>
+            <input type="range" id="vLen" min="1" max="4" step="0.5" value="3">
+          </div>
+
+          <label class="inline">Couleur de fond <input type="color" id="bg" value="#000000"></label>
+          <p id="budget" class="hint"></p>
+        </fieldset>
+
+        <fieldset>
+          <legend>Texte</legend>
+          <label class="switch"><input type="checkbox" id="textShow" checked><span>Afficher un texte</span></label>
+          <input type="text" id="textContent" maxlength="200" placeholder="Ton texte" aria-label="Texte affiché">
+          <p class="hint">L’écran n’a ni accents ni emojis : é devient e.</p>
+          <div class="grid2">
+            <label class="inline">Couleur <input type="color" id="textColor" value="#ffffff"></label>
+            <div class="seg small" role="radiogroup" aria-label="Taille du texte">
+              <label><input type="radio" name="size" value="1"><span>S</span></label>
+              <label><input type="radio" name="size" value="2" checked><span>M</span></label>
+              <label><input type="radio" name="size" value="3"><span>L</span></label>
+            </div>
+          </div>
+          <label for="speed">Défilement <output id="speedOut"></output></label>
+          <input type="range" id="speed" min="0" max="240" step="10" value="60">
+          <div class="seg" role="radiogroup" aria-label="Position du texte">
+            <label><input type="radio" name="pos" value="top"><span>Haut</span></label>
+            <label><input type="radio" name="pos" value="center" checked><span>Milieu</span></label>
+            <label><input type="radio" name="pos" value="bottom"><span>Bas</span></label>
+          </div>
+          <p class="slide-actions"><button type="button" id="removeSlide" class="link">Supprimer cette apparence</button></p>
+        </fieldset>
+
+        <fieldset>
+          <legend>Barrette</legend>
+          <p class="hint">Ces réglages valent pour toutes les apparences.</p>
+          <label for="brightness">Luminosité <output id="brightnessOut"></output></label>
+          <input type="range" id="brightness" min="5" max="100" step="5" value="80">
+          <label for="autoSwitch">Changer d’apparence</label>
+          <select id="autoSwitch">
+            <option value="0">Au bouton IO14 seulement</option>
+            <option value="5">Toutes les 5 s</option>
+            <option value="10">Toutes les 10 s</option>
+            <option value="30">Toutes les 30 s</option>
+            <option value="60">Toutes les minutes</option>
+            <option value="300">Toutes les 5 minutes</option>
+          </select>
+          <label class="switch"><input type="checkbox" id="flip"><span>Retourner l’écran</span></label>
+          <label class="switch"><input type="checkbox" id="stayOnline" checked><span>Rester connectée</span></label>
+          <p class="hint">Désactivée, la barrette coupe son Wi-Fi après chaque envoi : plus d’autonomie, mais un changement fait à distance attend un appui sur <kbd>BOOT</kbd>.</p>
+        </fieldset>
+
+        <fieldset id="wifiBox" hidden>
+          <legend>Wi-Fi de la barrette</legend>
+          <p id="wifiState" class="wifi-state" role="status"></p>
+          <ul id="wifiSaved" class="wifi-list"></ul>
+          <button type="button" id="wifiScan">Ajouter ou changer de réseau</button>
+          <div id="wifiForm" class="wifi-form" hidden>
+            <label for="wifiSsid">Réseau</label>
+            <select id="wifiSsid"></select>
+            <input type="text" id="wifiManual" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Ou nom d’un réseau masqué" aria-label="Nom d’un réseau masqué">
+            <label for="wifiPass">Mot de passe</label>
+            <input type="password" id="wifiPass" maxlength="63" autocomplete="off">
+            <button type="button" id="wifiSave" class="primary">Connecter la barrette</button>
+          </div>
+          <p class="hint">Elle retient 3 réseaux et prend celui qui capte le mieux. Pendant la connexion, ton téléphone peut perdre son Wi-Fi quelques secondes.</p>
+          <a class="btn-link" id="remoteLink" href="#">Utiliser aussi à distance</a>
+          <p class="hint">Ouvre ce lien une fois revenu sur ton Wi-Fi ou ta 4G : hairclip.sxncorp.fr sera associé à cette barrette.</p>
+        </fieldset>
+
+        <div class="actions">
+          <button type="button" id="send" class="primary">Envoyer à la barrette</button>
+          <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
+          <p id="sendMsg" class="send-msg" role="status"></p>
         </div>
-      </fieldset>
 
-      <p class="slide-actions"><button type="button" id="removeSlide" class="link">Supprimer cette apparence</button></p>
-
-      <fieldset>
-        <legend>Barrette (toutes les apparences)</legend>
-        <label for="brightness">Luminosité <output id="brightnessOut"></output></label>
-        <input type="range" id="brightness" min="5" max="100" step="5" value="80">
-        <label for="autoSwitch">Changer d'apparence</label>
-        <select id="autoSwitch">
-          <option value="0">Au bouton IO14 seulement</option>
-          <option value="5">Toutes les 5 s</option>
-          <option value="10">Toutes les 10 s</option>
-          <option value="30">Toutes les 30 s</option>
-          <option value="60">Toutes les minutes</option>
-          <option value="300">Toutes les 5 minutes</option>
-        </select>
-        <label class="switch"><input type="checkbox" id="flip"><span>Retourner l'écran</span></label>
-        <label class="switch"><input type="checkbox" id="stayOnline" checked><span>Rester connectée</span></label>
-        <p class="hint">Si tu la désactives, la barrette coupe le Wi-Fi après avoir reçu l'affichage : la batterie dure plus longtemps, mais les changements envoyés à distance n'arrivent qu'après un appui sur le bouton <span class="mono">BOOT</span>.</p>
-        <p class="hint">Sur la barrette : <span class="mono">IO14</span> passe à l'apparence suivante ; maintenu 3 s, il éteint la barrette, un appui la rallume. <span class="mono">BOOT</span> allume son Wi-Fi pour le mode direct.</p>
-      </fieldset>
-
-      <fieldset id="wifiBox" hidden>
-        <legend>Wi-Fi de la barrette</legend>
-        <p id="wifiState" class="wifi-state" role="status"></p>
-        <ul id="wifiSaved" class="wifi-list"></ul>
-        <button type="button" id="wifiScan">Ajouter ou changer de réseau</button>
-        <div id="wifiForm" class="wifi-form" hidden>
-          <label for="wifiSsid">Réseau</label>
-          <select id="wifiSsid"></select>
-          <input type="text" id="wifiManual" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Ou nom d'un réseau masqué" aria-label="Nom d'un réseau masqué">
-          <label for="wifiPass">Mot de passe</label>
-          <input type="password" id="wifiPass" maxlength="63" autocomplete="off">
-          <button type="button" id="wifiSave" class="primary">Connecter la barrette</button>
-        </div>
-        <p class="hint">Pendant une connexion, le Wi-Fi de la barrette peut couper quelques secondes : ton téléphone s'y reconnecte seul. Elle retient 3 réseaux et prend celui qui capte le mieux.</p>
-        <a class="btn-link" id="remoteLink" href="#">Utiliser aussi à distance</a>
-        <p class="hint">Ce lien associe hairclip.sxncorp.fr à cette barrette. Ouvre-le une fois revenu sur ton Wi-Fi ou ta 4G.</p>
-      </fieldset>
-
-      <div class="actions">
-        <button type="button" id="send" class="primary">Envoyer à la barrette</button>
-        <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
-        <p id="sendMsg" class="send-msg" role="status"></p>
+        <p id="usbLine" class="forget" hidden><button type="button" id="usbConnect" class="link">Modifier par câble USB</button></p>
+        <p class="forget"><button type="button" id="forget" class="link">Oublier cette barrette sur cet appareil</button></p>
       </div>
-
-
-      <p id="usbLine" class="forget" hidden><button type="button" id="usbConnect" class="link">Modifier par câble USB</button></p>
-      <p class="forget"><button type="button" id="forget" class="link">Oublier cette barrette sur ce téléphone</button></p>
     </section>
   </main>
 
   <footer class="foot">
-    Projet open source · <a href="https://github.com/SyanCode/HairclipSystem">code sur GitHub</a>
-    · <a href="/mentions-legales.html">Mentions légales</a>
-    · <a href="/confidentialite.html">Politique de confidentialité</a>
+    <a href="https://github.com/SyanCode/HairclipSystem">Code source</a>
+    <a href="/mentions-legales.html">Mentions légales</a>
+    <a href="/confidentialite.html">Confidentialité</a>
   </footer>
 
   <script src="/gif.js"></script>

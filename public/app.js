@@ -611,7 +611,7 @@ async function send() {
       const bytes = encodeHcf(media.frames, media.delays);
       $('progress').hidden = false;
       setMsg(`Envoi du média${label} (${(bytes.length / 1e6).toFixed(1)} Mo)…`);
-      const res = await uploadAsset(bytes, (p) => { $('progressBar').style.width = `${Math.round(p * 100)}%`; });
+      const res = await uploadAsset(bytes, (p) => { $('progressBar').style.transform = `scaleX(${p})`; });
       media.hash = res.hash;
       media.dirty = false;
     }
@@ -632,7 +632,7 @@ async function send() {
   } finally {
     button.disabled = false;
     $('progress').hidden = true;
-    $('progressBar').style.width = '0';
+    $('progressBar').style.transform = 'scaleX(0)';
   }
 }
 
@@ -834,7 +834,7 @@ async function loadCurrent() {
   const stale = !st.local && !st.usb && (!st.online || st.syncedVersion !== st.version);
   $('syncNote').hidden = !stale;
   $('syncNote').textContent = stale
-    ? 'La barrette n’est pas connectée à internet : le site montre ce qu’il a reçu en dernier, pas forcément ce qu’elle affiche. Pour voir et modifier ce qu’elle contient, branche-la en USB ou passe par son Wi-Fi direct (bouton BOOT).'
+    ? 'Barrette hors ligne : tu vois son dernier état connu. Pour voir ce qu’elle contient vraiment, branche-la en USB ou passe en Wi-Fi direct.'
     : '';
   if (st.local) {
     $('wifiBox').hidden = false;
@@ -870,8 +870,46 @@ async function loadCurrent() {
   updateMediaUi();
 }
 
+// Accueil : la barrette dessinée fait défiler deux apparences d'exemple.
+function startDemo() {
+  const c = $('demo');
+  const g = c.getContext('2d');
+  const looks = [
+    { bg: '#000000', color: '#ffffff', text: 'ask me about my hair clip' },
+    { bg: '#d71921', color: '#ffffff', text: 'hairclip' },
+  ];
+  let i = 0;
+  let x = W;
+  let last = performance.now();
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function frame(now) {
+    const dt = Math.min(100, now - last);
+    last = now;
+    const look = looks[i];
+    g.fillStyle = look.bg;
+    g.fillRect(0, 0, W, H);
+    g.font = `bold ${FONT_PX[3]}px Helvetica, Arial, sans-serif`;
+    g.textBaseline = 'middle';
+    const tw = g.measureText(look.text).width;
+    if (still) {
+      x = (W - tw) / 2;
+    } else {
+      x -= (70 * dt) / 1000;
+      if (x < -tw) {
+        x = W;
+        i = (i + 1) % looks.length;
+      }
+    }
+    g.fillStyle = look.color;
+    g.fillText(look.text, x, H / 2);
+    if (!$('pair').hidden && !still) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
 function showPairing() {
   $('pair').hidden = false;
+  startDemo();
   $('pairForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const found = parsePairing($('pairCode').value.trim());
