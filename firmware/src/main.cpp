@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.10.1";
+static const char *FW_VERSION = "0.11.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -1458,10 +1458,10 @@ static void checkWakeHold() {
 // BOOT ouvre le menu. Dedans : IO14 passe à la ligne suivante, BOOT choisit.
 // Il se ferme seul après 10 s sans appui.
 
-enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_AUTO, M_FLIP, M_DIRECT, M_INFO, M_INTRO, M_OFF, M_CLOSE, M_COUNT };
+enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_AUTO, M_FLIP, M_DIRECT, M_INFO, M_INTRO, M_GIFT, M_OFF, M_CLOSE, M_COUNT };
 static const char *MENU_LABELS[M_COUNT] = {
   "Apparence", "Associer un telephone", "Luminosite", "Changement auto", "Retourner l'ecran",
-  "Wi-Fi direct", "Infos", "Presentation", "Eteindre", "Fermer",
+  "Wi-Fi direct", "Infos", "Presentation", "Mode cadeau", "Eteindre", "Fermer",
 };
 static const int BRIGHT_STEPS[] = {20, 40, 60, 80, 100};
 static const int AUTO_STEPS[] = {0, 5, 10, 30, 60, 300};
@@ -1615,6 +1615,18 @@ static bool menuSelect() {
       menuOpen = false;
       introStart();
       break;
+    case M_GIFT: {
+      // Prête à offrir : elle s'éteint, et la présentation se lance au prochain allumage.
+      Preferences gp;
+      gp.begin("hc", false);
+      gp.putBool("gift", true);
+      gp.end();
+      hcLog("Mode cadeau : présentation au prochain allumage");
+      screenMessage("Prete a offrir", "Presentation au prochain", "allumage (IO14 1,5 s).");
+      delay(3500);
+      powerOff();
+      break;
+    }
     case M_OFF:
       powerOff();
       break;
@@ -1691,7 +1703,13 @@ void setup() {
   prefs.begin("hc", true);
   bool hasNetworks = prefs.getInt("ns", 0) > 0;
   prefs.end();
-  if (!hasNetworks && !LittleFS.exists("/scene.json")) {
+  prefs.begin("hc", false);
+  bool gift = prefs.getBool("gift", false);
+  if (gift) prefs.remove("gift");
+  prefs.end();
+  if (gift) {
+    introStart();  // mode cadeau : premier allumage chez la personne qui la reçoit
+  } else if (!hasNetworks && !LittleFS.exists("/scene.json")) {
     // Premier allumage : la présentation, puis le Wi-Fi direct (allumé pendant ce temps).
     apRequested = true;
     introStart();

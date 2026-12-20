@@ -122,6 +122,8 @@ le site affiche toujours ce qu'il y a réellement sur la barrette.
 
 Au premier allumage, la barrette se présente en quelques écrans animés (ce qu'elle est, ses
 boutons, sa batterie), puis affiche le QR pour la relier à un téléphone : pratique pour l'offrir.
+Pour offrir une barrette déjà configurée, choisis « Mode cadeau » dans le menu : elle s'éteint, et la
+présentation se relance au prochain allumage.
 
 Le menu donne accès à l'apparence, l'association d'un téléphone (QR code), la luminosité, le changement automatique, le retournement de
 l'écran, le Wi-Fi direct (QR codes), les infos (batterie, réseau, version), la présentation et l'extinction. Il se
