@@ -125,6 +125,9 @@ boutons, sa batterie), puis affiche le QR pour la relier à un téléphone : pra
 **Apparences** : un texte (avec effet : arc-en-ciel, vague, rebond, clignotement, machine à écrire,
 contour), l'**heure** (avec secondes ou date) ou un **compte à rebours** (« Noel dans 4j 03h 12m », puis
 un message le jour J). La barrette se met à l'heure par internet, ou avec le téléphone à chaque envoi.
+Chaque apparence peut avoir un **cadre** animé (néon, Noël, doré, guirlande, pixel art, cœurs,
+pellicule, arc-en-ciel), et le passage d'une apparence à l'autre une **transition** (fondu, glisser,
+rideau, stores, damier, cercle, glitch, flash blanc, ou au hasard).
 Le bouton **Modèles** du site ajoute des apparences toutes faites (Noël, nouvel an, anniversaire, cœurs,
 heure, badge prénom), avec des fonds animés dessinés par le site.
 

@@ -95,6 +95,8 @@ function migrateScene(scene) {
   return { ...defaultScene(), ...rest, slides: [{ media, bg: bg || '#000000', text: text || defaultSlide().text }] };
 }
 
+const FRAMES = ['none', 'neon', 'xmas', 'gold', 'lights', 'pixel', 'hearts', 'film', 'rainbow'];
+const TRANSITIONS = ['none', 'fade', 'push', 'wipe', 'blinds', 'checker', 'iris', 'glitch', 'flash', 'random'];
 const EFFECTS = ['none', 'rainbow', 'blink', 'bounce', 'wave', 'typewriter', 'outline'];
 const clampNum = (v, min, max, def) => {
   const n = Number(v);
@@ -119,6 +121,7 @@ function sanitizeSlide(input, dev) {
     media,
     bg: color(s.bg, d.bg),
     kind: ['clock', 'countdown'].includes(s.kind) ? s.kind : 'text',
+    frame: FRAMES.includes(s.frame) ? s.frame : 'none',
     clock: { seconds: Boolean(k.seconds), date: Boolean(k.date) },
     countdown: {
       target: Number.isFinite(target) && target > 0 ? Math.round(target) : 0,
@@ -159,6 +162,7 @@ function sanitizeScene(input, dev) {
     flip: Boolean(s.flip),
     stayOnline: s.stayOnline !== false,
     autoSwitch: clampNum(s.autoSwitch, 0, 3600, d.autoSwitch),
+    transition: TRANSITIONS.includes(s.transition) ? s.transition : 'none',
     // Fuseau au format POSIX (ex. « CET-1CEST,M3.5.0,M10.5.0/3 »), pour l'heure de la barrette.
     tz: typeof s.tz === 'string' && /^[A-Za-z0-9<>+\-,./:]{1,64}$/.test(s.tz) ? s.tz : 'CET-1CEST,M3.5.0,M10.5.0/3',
   };

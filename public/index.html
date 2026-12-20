@@ -120,6 +120,18 @@
           </div>
 
           <label class="inline">Couleur de fond <input type="color" id="bg" value="#000000"></label>
+          <label for="frame">Cadre</label>
+          <select id="frame">
+            <option value="none">Aucun</option>
+            <option value="neon">Néon</option>
+            <option value="xmas">Noël (sucre d’orge)</option>
+            <option value="gold">Doré</option>
+            <option value="lights">Guirlande lumineuse</option>
+            <option value="pixel">Pixel art</option>
+            <option value="hearts">Cœurs</option>
+            <option value="film">Pellicule</option>
+            <option value="rainbow">Arc-en-ciel</option>
+          </select>
           <p id="budget" class="hint"></p>
         </fieldset>
 
@@ -177,6 +189,22 @@
           <p class="hint">Ces réglages valent pour toutes les apparences.</p>
           <label for="brightness">Luminosité <output id="brightnessOut"></output></label>
           <input type="range" id="brightness" min="5" max="100" step="5" value="80">
+          <label for="transition">Transition entre apparences</label>
+          <div class="row">
+            <select id="transition">
+              <option value="none">Aucune</option>
+              <option value="fade">Fondu</option>
+              <option value="push">Glisser</option>
+              <option value="wipe">Rideau</option>
+              <option value="blinds">Stores</option>
+              <option value="checker">Damier</option>
+              <option value="iris">Cercle</option>
+              <option value="glitch">Glitch</option>
+              <option value="flash">Flash blanc</option>
+              <option value="random">Au hasard</option>
+            </select>
+            <button type="button" id="tryTransition" class="ghost">Voir</button>
+          </div>
           <label for="autoSwitch">Changer d’apparence</label>
           <select id="autoSwitch">
             <option value="0">Au bouton IO14 seulement</option>

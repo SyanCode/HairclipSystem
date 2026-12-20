@@ -27,7 +27,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.12.0";
+static const char *FW_VERSION = "0.13.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -128,6 +128,7 @@ struct Slide {
   time_t target = 0;   // fin du compte à rebours (secondes UTC)
   String cdLabel;      // « Noel dans »
   String cdDone;       // affiché une fois l'heure passée
+  uint8_t frameTheme = 0;  // cadre : 0 aucun, 1 néon, 2 Noël, 3 doré, 4 guirlande, 5 pixel, 6 cœurs, 7 film, 8 arc-en-ciel
   String hash;
   uint8_t *frames = nullptr;  // images en PSRAM, déjà dans l'ordre d'octets du sprite
   int frameCount = 0;
@@ -139,6 +140,7 @@ struct Settings {
   bool flip = false;
   bool stayOnline = true;
   int autoSwitch = 0;  // secondes entre deux apparences, 0 = au bouton
+  int transition = 0;  // 0 aucune, 1 fondu, 2 glisser, 3 rideau, 4 stores, 5 damier, 6 cercle, 7 glitch, 8 flash, 9 au hasard
 };
 
 Slide slides[MAX_SLIDES];
@@ -364,6 +366,9 @@ static void loadScene() {
       settings.stayOnline = doc["stayOnline"] | true;
       settings.autoSwitch = doc["autoSwitch"] | 0;
       applyTimezone(doc["tz"] | "");
+      static const char *TRANSITIONS[] = {"none", "fade", "push", "wipe", "blinds", "checker", "iris", "glitch", "flash", "random"};
+      String tr = String(doc["transition"] | "none");
+      for (int e = 0; e < 10; e++) if (tr == TRANSITIONS[e]) settings.transition = e;
       for (JsonObject js : doc["slides"].as<JsonArray>()) {
         if (slideCount >= MAX_SLIDES) break;
         Slide &sl = slides[slideCount++];
@@ -387,6 +392,10 @@ static void loadScene() {
         sl.target = (time_t)(js["countdown"]["target"] | 0.0);
         sl.cdLabel = asciiOnly(String(js["countdown"]["label"] | ""));
         sl.cdDone = asciiOnly(String(js["countdown"]["done"] | ""));
+        static const char *FRAMES[] = {"none", "neon", "xmas", "gold", "lights", "pixel", "hearts", "film", "rainbow"};
+        String fr = String(js["frame"] | "none");
+        sl.frameTheme = 0;
+        for (int e = 0; e < 9; e++) if (fr == FRAMES[e]) sl.frameTheme = e;
         if (!js["media"].isNull()) sl.hash = String(js["media"]["hash"] | "");
         // Deux apparences peuvent partager le même média : on ne le charge qu'une fois.
         if (sl.hash.length()) {
@@ -1987,6 +1996,274 @@ static const GFXfont *fontFor(int size) {
   return &FreeSansBold24pt7b;
 }
 
+
+static uint16_t hue565(int h);
+
+// ---------------------------------------------------------------- cadres
+//
+// Dessinés par-dessus le fond, sous le texte. Les mêmes que l'aperçu du site (app.js).
+
+static void heartPx(int x, int y, int s, uint16_t c) {
+  static const char *H[] = {"0110110", "1111111", "1111111", "0111110", "0011100", "0001000"};
+  for (int r = 0; r < 6; r++)
+    for (int k = 0; k < 7; k++)
+      if (H[r][k] == '1') spr.fillRect(x + k * s, y + r * s, s, s, c);
+}
+
+// Points répartis sur le tour de l'écran (pour la guirlande et l'arc-en-ciel).
+static void perimeterPoint(float d, int inset, int &x, int &y) {
+  int w = SCREEN_W - 2 * inset, h = SCREEN_H - 2 * inset;
+  float total = 2.0f * (w + h);
+  d = fmodf(fmodf(d, total) + total, total);
+  if (d < w) { x = inset + (int)d; y = inset; return; }
+  d -= w;
+  if (d < h) { x = inset + w; y = inset + (int)d; return; }
+  d -= h;
+  if (d < w) { x = inset + w - (int)d; y = inset + h; return; }
+  d -= w;
+  x = inset;
+  y = inset + h - (int)d;
+}
+
+static void drawFrameTheme(int theme, uint32_t now) {
+  const int W = SCREEN_W, H = SCREEN_H;
+  switch (theme) {
+    case 1: {  // néon : un tube lumineux qui change doucement de teinte
+      uint16_t c = hue565(now / 20);
+      spr.drawRoundRect(2, 2, W - 4, H - 4, 14, spr.alphaBlend(90, c, TFT_BLACK));
+      spr.drawRoundRect(4, 4, W - 8, H - 8, 12, spr.alphaBlend(160, c, TFT_BLACK));
+      for (int i = 5; i < 8; i++) spr.drawRoundRect(i, i, W - 2 * i, H - 2 * i, 11, c);
+      spr.drawRoundRect(8, 8, W - 16, H - 16, 10, TFT_WHITE);
+      break;
+    }
+    case 2: {  // Noël : sucre d'orge qui tourne, et du houx dans les coins
+      int shift = (now / 80) % 16;
+      for (int i = -16; i < W + 16; i += 8) {
+        uint16_t c = ((i + shift) / 8) % 2 ? TFT_WHITE : spr.color565(200, 20, 30);
+        spr.fillRect(i + shift % 8, 0, 8, 7, c);
+        spr.fillRect(W - i - shift % 8 - 8, H - 7, 8, 7, c);
+      }
+      for (int j = -16; j < H + 16; j += 8) {
+        uint16_t c = ((j + shift) / 8) % 2 ? spr.color565(200, 20, 30) : TFT_WHITE;
+        spr.fillRect(0, H - j - shift % 8 - 8, 7, 8, c);
+        spr.fillRect(W - 7, j + shift % 8, 7, 8, c);
+      }
+      int cx[] = {14, W - 15, 14, W - 15}, cy[] = {14, 14, H - 15, H - 15};
+      for (int k = 0; k < 4; k++) {
+        spr.fillCircle(cx[k] - 5, cy[k], 5, spr.color565(20, 120, 50));
+        spr.fillCircle(cx[k] + 5, cy[k], 5, spr.color565(20, 120, 50));
+        spr.fillCircle(cx[k], cy[k] - 3, 3, spr.color565(220, 20, 40));
+      }
+      break;
+    }
+    case 3: {  // doré : double filet et losanges aux coins
+      uint16_t gold = spr.color565(212, 167, 74), light = spr.color565(255, 226, 150);
+      for (int i = 3; i < 6; i++) spr.drawRect(i, i, W - 2 * i, H - 2 * i, gold);
+      spr.drawRect(9, 9, W - 18, H - 18, light);
+      int cx[] = {6, W - 7, 6, W - 7}, cy[] = {6, 6, H - 7, H - 7};
+      for (int k = 0; k < 4; k++) {
+        spr.fillTriangle(cx[k] - 7, cy[k], cx[k], cy[k] - 7, cx[k] + 7, cy[k], light);
+        spr.fillTriangle(cx[k] - 7, cy[k], cx[k], cy[k] + 7, cx[k] + 7, cy[k], light);
+        spr.fillCircle(cx[k], cy[k], 2, gold);
+      }
+      // reflet qui glisse le long du cadre
+      int x, y;
+      perimeterPoint(now / 4.0f, 4, x, y);
+      spr.fillCircle(x, y, 3, TFT_WHITE);
+      break;
+    }
+    case 4: {  // guirlande : ampoules qui clignotent à tour de rôle
+      static const uint16_t BULBS[] = {0xF800, 0xFFE0, 0x07E0, 0x041F, 0xF81F};
+      spr.drawRoundRect(6, 6, W - 12, H - 12, 6, spr.color565(40, 70, 40));
+      float total = 2.0f * (W - 12 + H - 12);
+      int n = 30, step = (now / 300) % 3;
+      for (int i = 0; i < n; i++) {
+        int x, y;
+        perimeterPoint(i * total / n, 6, x, y);
+        bool on = i % 3 == step;
+        uint16_t c = BULBS[i % 5];
+        if (on) spr.fillCircle(x, y, 6, spr.alphaBlend(80, c, TFT_BLACK));
+        spr.fillCircle(x, y, 3, on ? c : spr.alphaBlend(90, c, TFT_BLACK));
+      }
+      break;
+    }
+    case 5: {  // pixel art : bordure en blocs façon jeu 8 bits
+      uint16_t a = spr.color565(60, 200, 255), b = spr.color565(30, 80, 200);
+      for (int x = 0; x < W; x += 6) {
+        uint16_t c = (x / 6) % 2 ? a : b;
+        spr.fillRect(x, 0, 6, 6, c);
+        spr.fillRect(x, H - 6, 6, 6, c);
+      }
+      for (int y = 0; y < H; y += 6) {
+        uint16_t c = (y / 6) % 2 ? b : a;
+        spr.fillRect(0, y, 6, 6, c);
+        spr.fillRect(W - 6, y, 6, 6, c);
+      }
+      for (int k = 0; k < 3; k++) {  // marches dans les coins
+        spr.fillRect(6, 6 + k * 6, 6 * (3 - k), 6, a);
+        spr.fillRect(W - 6 - 6 * (3 - k), 6 + k * 6, 6 * (3 - k), 6, a);
+        spr.fillRect(6, H - 12 - k * 6, 6 * (3 - k), 6, a);
+        spr.fillRect(W - 6 - 6 * (3 - k), H - 12 - k * 6, 6 * (3 - k), 6, a);
+      }
+      break;
+    }
+    case 6: {  // cœurs : filet rose, cœurs aux coins qui battent
+      uint16_t pink = spr.color565(255, 110, 150);
+      spr.drawRoundRect(4, 4, W - 8, H - 8, 12, pink);
+      spr.drawRoundRect(5, 5, W - 10, H - 10, 11, pink);
+      int s = (now / 400) % 2 ? 3 : 2;
+      int ox = s * 7, oy = s * 6;
+      heartPx(4, 4, s, pink);
+      heartPx(W - 4 - ox, 4, s, pink);
+      heartPx(4, H - 4 - oy, s, pink);
+      heartPx(W - 4 - ox, H - 4 - oy, s, pink);
+      break;
+    }
+    case 7: {  // pellicule : bandes noires et perforations qui défilent
+      spr.fillRect(0, 0, W, 16, TFT_BLACK);
+      spr.fillRect(0, H - 16, W, 16, TFT_BLACK);
+      int off = (now / 30) % 24;
+      for (int x = -24; x < W + 24; x += 24) {
+        spr.fillRoundRect(x + off, 4, 12, 8, 2, spr.color565(230, 225, 210));
+        spr.fillRoundRect(x + off, H - 12, 12, 8, 2, spr.color565(230, 225, 210));
+      }
+      break;
+    }
+    case 8: {  // arc-en-ciel : une bordure dont les couleurs tournent
+      float total = 2.0f * (W + H);
+      for (int d = 0; d < (int)total; d += 4) {
+        int x, y;
+        perimeterPoint(d, 0, x, y);
+        uint16_t c = hue565((int)(d * 360 / total) + now / 6);
+        int fx = x >= W - 5 ? W - 5 : x, fy = y >= H - 5 ? H - 5 : y;
+        spr.fillRect(fx, fy, 5, 5, c);
+      }
+      break;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- transitions
+//
+// Au changement d'apparence, l'image d'avant est gardée (PSRAM) et mélangée à la nouvelle
+// pendant TRANS_MS. Les octets du sprite sont en RGB565 « gros-boutiste ».
+
+static uint16_t *prevBuf = nullptr;
+static uint32_t transAt = 0;
+static int transKind = 0;
+static const uint32_t TRANS_MS = 520;
+
+static inline uint16_t sw16(uint16_t v) { return (v >> 8) | (v << 8); }
+static inline uint16_t mix565(uint16_t a, uint16_t b, int k) {  // k sur 32 : part de b
+  uint32_t ra = (a >> 11) & 31, ga = (a >> 5) & 63, ba = a & 31;
+  uint32_t rb = (b >> 11) & 31, gb = (b >> 5) & 63, bb = b & 31;
+  return ((ra + ((int)(rb - ra) * k >> 5)) << 11) | ((ga + ((int)(gb - ga) * k >> 5)) << 5) | (ba + ((int)(bb - ba) * k >> 5));
+}
+
+static void transitionBegin(int setting) {
+  if (setting == 0) return;
+  if (!prevBuf) prevBuf = (uint16_t *)ps_malloc(FRAME_BYTES);
+  if (!prevBuf) return;
+  memcpy(prevBuf, spr.getPointer(), FRAME_BYTES);
+  transKind = setting == 9 ? 1 + esp_random() % 8 : setting;
+  transAt = millis();
+}
+
+// Compose l'image d'avant (prevBuf) et la nouvelle (dans le sprite), p allant de 0 à 1.
+static void transitionApply(float p) {
+  const int W = SCREEN_W, H = SCREEN_H;
+  uint16_t *cur = (uint16_t *)spr.getPointer();
+  static uint16_t row[SCREEN_W];
+  float e = p < 0.5f ? 4 * p * p * p : 1 - powf(-2 * p + 2, 3) / 2;  // départ et arrivée en douceur
+  switch (transKind) {
+    case 1: {  // fondu enchaîné
+      int k = (int)(e * 32);
+      for (int i = 0; i < W * H; i++) cur[i] = sw16(mix565(sw16(prevBuf[i]), sw16(cur[i]), k));
+      break;
+    }
+    case 2: {  // glisser : la nouvelle pousse l'ancienne vers la gauche
+      int off = (int)(e * W);
+      for (int y = 0; y < H; y++) {
+        uint16_t *r = cur + y * W, *o = prevBuf + y * W;
+        memcpy(row, r, W * 2);
+        memcpy(r, o + off, (W - off) * 2);
+        memcpy(r + W - off, row, off * 2);
+      }
+      break;
+    }
+    case 3: {  // rideau : la nouvelle se dévoile de gauche à droite, avec un liseré
+      int off = (int)(e * W);
+      for (int y = 0; y < H; y++) {
+        uint16_t *r = cur + y * W, *o = prevBuf + y * W;
+        memcpy(r + off, o + off, (W - off) * 2);
+        if (off > 0 && off < W) r[off] = r[off - 1] = 0xFFFF;
+      }
+      break;
+    }
+    case 4: {  // stores : dix lames qui pivotent
+      int band = H / 10 + 1, open = (int)(e * band);
+      for (int y = 0; y < H; y++)
+        if (y % band >= open) memcpy(cur + y * W, prevBuf + y * W, W * 2);
+      break;
+    }
+    case 5: {  // damier : les cases arrivent dans le désordre
+      for (int cy = 0; cy < H; cy += 17)
+        for (int cx = 0; cx < W; cx += 20) {
+          uint32_t h = (cx * 7919 + cy * 104729) % 97;
+          if (h / 97.0f < e) continue;
+          for (int y = cy; y < min(cy + 17, H); y++) memcpy(cur + y * W + cx, prevBuf + y * W + cx, min(20, W - cx) * 2);
+        }
+      break;
+    }
+    case 6: {  // cercle qui s'ouvre depuis le centre
+      float rad = e * 185.0f;
+      for (int y = 0; y < H; y++) {
+        float dy = y - H / 2.0f, half = rad * rad - dy * dy;
+        int a = 0, b = 0;
+        if (half > 0) {
+          int hw = (int)sqrtf(half);
+          a = max(0, W / 2 - hw);
+          b = min(W, W / 2 + hw);
+        }
+        uint16_t *r = cur + y * W, *o = prevBuf + y * W;
+        if (b <= a) memcpy(r, o, W * 2);
+        else {
+          memcpy(r, o, a * 2);
+          memcpy(r + b, o + b, (W - b) * 2);
+        }
+      }
+      break;
+    }
+    case 7: {  // glitch : bandes décalées, couleurs qui sautent, puis la nouvelle se fige
+      uint32_t seed = (uint32_t)(p * 12) * 2654435761u;
+      for (int y = 0; y < H; y += 6) {
+        seed = seed * 1103515245 + 12345;
+        bool useOld = (seed >> 16) % 100 > p * 100;
+        int dx = ((int)((seed >> 8) % 41) - 20) * (1 - p) * 2;
+        for (int yy = y; yy < min(y + 6, H); yy++) {
+          uint16_t *r = cur + yy * W, *src = useOld ? prevBuf + yy * W : r;
+          memcpy(row, src, W * 2);
+          for (int x = 0; x < W; x++) {
+            int sx = x - dx;
+            uint16_t v = row[sx < 0 ? 0 : sx >= W ? W - 1 : sx];
+            if ((seed >> 4) % 7 == 0 && p < 0.8f) v = ~v;  // bande en négatif
+            r[x] = v;
+          }
+        }
+      }
+      break;
+    }
+    case 8: {  // flash blanc : l'ancienne blanchit, la nouvelle en sort
+      for (int i = 0; i < W * H; i++) {
+        uint16_t base = p < 0.5f ? sw16(prevBuf[i]) : sw16(cur[i]);
+        int k = (int)((p < 0.5f ? p * 2 : (1 - p) * 2) * 32);
+        cur[i] = sw16(mix565(base, 0xFFFF, k));
+      }
+      break;
+    }
+  }
+}
+
 // Texte affiché par une apparence : le sien, l'heure, ou le compte à rebours.
 static String slideText(const Slide &sl) {
   if (sl.kind == 0) return sl.text;
@@ -2173,6 +2450,8 @@ void loop() {
   }
   if (slideChanged) {
     slideChanged = false;
+    // Le sprite contient encore l'image d'avant : c'est le point de départ de la transition.
+    transitionBegin(settings.transition);
     spr.setFreeFont(fontFor(sl.textSize));
     textW = spr.textWidth(txt);
     shownText = txt;
@@ -2196,6 +2475,7 @@ void loop() {
   } else {
     spr.fillSprite(sl.bg);
   }
+  if (sl.frameTheme) drawFrameTheme(sl.frameTheme, now);
 
   if (sl.textShow && txt.length()) {
     int x;
@@ -2226,6 +2506,9 @@ void loop() {
     spr.fillRect(0, SCREEN_H - 4, SCREEN_W, 4, TFT_DARKGREY);
     spr.fillRect(0, SCREEN_H - 4, SCREEN_W * pct / 100, 4, TFT_RED);
   }
+
+  if (transKind && now - transAt < TRANS_MS) transitionApply((now - transAt) / (float)TRANS_MS);
+  else transKind = 0;
 
   spr.pushSprite(0, 0);
   delay(10);

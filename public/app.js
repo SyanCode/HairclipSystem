@@ -147,12 +147,13 @@ function uploadAsset(bytes, onProgress) {
 const MAX_SLIDES = 8;
 
 // Réglages communs à toutes les apparences.
-const settings = { brightness: 80, flip: false, stayOnline: true, autoSwitch: 0 };
+const settings = { brightness: 80, flip: false, stayOnline: true, autoSwitch: 0, transition: 'none' };
 
 function newSlide(text = '') {
   return {
     bg: '#000000',
     kind: 'text', // 'text', 'clock' (heure) ou 'countdown' (décompte)
+    frame: 'none', // cadre : neon, xmas, gold, lights, pixel, hearts, film, rainbow
     clock: { seconds: false, date: false },
     countdown: { target: 0, label: '', done: '' }, // target : secondes UTC
     text: { show: true, content: text, color: '#ffffff', size: 2, speed: 60, position: 'center', effect: 'none' },
@@ -368,7 +369,8 @@ function decodeHcf(buffer) {
 // ---------- aperçu ----------
 
 const canvas = $('preview');
-const ctx = canvas.getContext('2d');
+let ctx = canvas.getContext('2d');
+const screenCtx = ctx;
 let frameIndex = 0;
 let frameTime = 0;
 let textX = W;
@@ -398,6 +400,7 @@ function draw(dt) {
     }
     ctx.drawImage(frames[frameIndex % frames.length], 0, 0);
   }
+  if (slide.frame && slide.frame !== 'none') drawFrameTheme(slide.frame, performance.now());
 
   const t = slide.text;
   const content = slideText(slide);
@@ -414,6 +417,201 @@ function draw(dt) {
     x = (W - tw) / 2;
   }
   drawEffectText(t, content, x, TEXT_Y[t.position], Boolean(frames && frames.length));
+}
+
+
+// ---------- cadres (mêmes dessins que la barrette) ----------
+
+const hsl = (h) => `hsl(${((h % 360) + 360) % 360} 100% 50%)`;
+function perimeterPoint(d, inset) {
+  const w = W - 2 * inset, h = H - 2 * inset, total = 2 * (w + h);
+  d = ((d % total) + total) % total;
+  if (d < w) return [inset + d, inset];
+  d -= w;
+  if (d < h) return [inset + w, inset + d];
+  d -= h;
+  if (d < w) return [inset + w - d, inset + h];
+  d -= w;
+  return [inset, inset + h - d];
+}
+function heartPx(x, y, s, c) {
+  const HEART = ['0110110', '1111111', '1111111', '0111110', '0011100', '0001000'];
+  ctx.fillStyle = c;
+  HEART.forEach((row, r) => [...row].forEach((v, k) => v === '1' && ctx.fillRect(x + k * s, y + r * s, s, s)));
+}
+function roundRect(x, y, w, h, r, color, lw = 1) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.roundRect(x + lw / 2, y + lw / 2, w - lw, h - lw, r);
+  ctx.stroke();
+}
+function drawFrameTheme(theme, now) {
+  ctx.save();
+  if (theme === 'neon') {
+    const c = hsl(now / 20);
+    ctx.shadowColor = c;
+    ctx.shadowBlur = 10;
+    roundRect(5, 5, W - 10, H - 10, 12, c, 3);
+    ctx.shadowBlur = 0;
+    roundRect(8, 8, W - 16, H - 16, 10, '#fff', 1);
+  } else if (theme === 'xmas') {
+    const shift = Math.floor(now / 80) % 16;
+    for (let i = -16; i < W + 16; i += 8) {
+      ctx.fillStyle = Math.floor((i + shift) / 8) % 2 ? '#fff' : '#c8141e';
+      ctx.fillRect(i + (shift % 8), 0, 8, 7);
+      ctx.fillRect(W - i - (shift % 8) - 8, H - 7, 8, 7);
+    }
+    for (let j = -16; j < H + 16; j += 8) {
+      ctx.fillStyle = Math.floor((j + shift) / 8) % 2 ? '#c8141e' : '#fff';
+      ctx.fillRect(0, H - j - (shift % 8) - 8, 7, 8);
+      ctx.fillRect(W - 7, j + (shift % 8), 7, 8);
+    }
+    for (const [cx, cy] of [[14, 14], [W - 15, 14], [14, H - 15], [W - 15, H - 15]]) {
+      ctx.fillStyle = '#147832';
+      ctx.beginPath(); ctx.arc(cx - 5, cy, 5, 0, 7); ctx.arc(cx + 5, cy, 5, 0, 7); ctx.fill();
+      ctx.fillStyle = '#dc1428';
+      ctx.beginPath(); ctx.arc(cx, cy - 3, 3, 0, 7); ctx.fill();
+    }
+  } else if (theme === 'gold') {
+    roundRect(3, 3, W - 6, H - 6, 0, '#d4a74a', 3);
+    roundRect(9, 9, W - 18, H - 18, 0, '#ffe296', 1);
+    for (const [cx, cy] of [[6, 6], [W - 7, 6], [6, H - 7], [W - 7, H - 7]]) {
+      ctx.fillStyle = '#ffe296';
+      ctx.beginPath(); ctx.moveTo(cx - 7, cy); ctx.lineTo(cx, cy - 7); ctx.lineTo(cx + 7, cy); ctx.lineTo(cx, cy + 7); ctx.fill();
+      ctx.fillStyle = '#d4a74a';
+      ctx.beginPath(); ctx.arc(cx, cy, 2, 0, 7); ctx.fill();
+    }
+    const [x, y] = perimeterPoint(now / 4, 4);
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill();
+  } else if (theme === 'lights') {
+    const BULBS = ['#ff0000', '#ffff00', '#00ff00', '#0080ff', '#ff00ff'];
+    roundRect(6, 6, W - 12, H - 12, 6, '#284628', 1);
+    const total = 2 * (W - 12 + H - 12), n = 30, step = Math.floor(now / 300) % 3;
+    for (let i = 0; i < n; i++) {
+      const [x, y] = perimeterPoint((i * total) / n, 6);
+      const on = i % 3 === step;
+      ctx.fillStyle = BULBS[i % 5];
+      if (on) { ctx.globalAlpha = 0.3; ctx.beginPath(); ctx.arc(x, y, 6, 0, 7); ctx.fill(); }
+      ctx.globalAlpha = on ? 1 : 0.35;
+      ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  } else if (theme === 'pixel') {
+    const a = '#3cc8ff', b = '#1e50c8';
+    for (let x = 0; x < W; x += 6) { ctx.fillStyle = (x / 6) % 2 ? a : b; ctx.fillRect(x, 0, 6, 6); ctx.fillRect(x, H - 6, 6, 6); }
+    for (let y = 0; y < H; y += 6) { ctx.fillStyle = (y / 6) % 2 ? b : a; ctx.fillRect(0, y, 6, 6); ctx.fillRect(W - 6, y, 6, 6); }
+    ctx.fillStyle = a;
+    for (let k = 0; k < 3; k++) {
+      const w = 6 * (3 - k);
+      ctx.fillRect(6, 6 + k * 6, w, 6); ctx.fillRect(W - 6 - w, 6 + k * 6, w, 6);
+      ctx.fillRect(6, H - 12 - k * 6, w, 6); ctx.fillRect(W - 6 - w, H - 12 - k * 6, w, 6);
+    }
+  } else if (theme === 'hearts') {
+    const pink = '#ff6e96';
+    roundRect(4, 4, W - 8, H - 8, 12, pink, 2);
+    const s = Math.floor(now / 400) % 2 ? 3 : 2;
+    heartPx(4, 4, s, pink); heartPx(W - 4 - s * 7, 4, s, pink);
+    heartPx(4, H - 4 - s * 6, s, pink); heartPx(W - 4 - s * 7, H - 4 - s * 6, s, pink);
+  } else if (theme === 'film') {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, 16); ctx.fillRect(0, H - 16, W, 16);
+    const off = Math.floor(now / 30) % 24;
+    ctx.fillStyle = '#e6e1d2';
+    for (let x = -24; x < W + 24; x += 24) {
+      ctx.beginPath(); ctx.roundRect(x + off, 4, 12, 8, 2); ctx.roundRect(x + off, H - 12, 12, 8, 2); ctx.fill();
+    }
+  } else if (theme === 'rainbow') {
+    const total = 2 * (W + H);
+    for (let d = 0; d < total; d += 4) {
+      const [x, y] = perimeterPoint(d, 0);
+      ctx.fillStyle = hsl((d * 360) / total + now / 6);
+      ctx.fillRect(Math.min(x, W - 5), Math.min(y, H - 5), 5, 5);
+    }
+  }
+  ctx.restore();
+}
+
+// ---------- transitions (aperçu des mêmes effets que la barrette) ----------
+
+const TRANS_MS = 520;
+const TRANSITION_LIST = ['fade', 'push', 'wipe', 'blinds', 'checker', 'iris', 'glitch', 'flash'];
+const prevCanvas = makeCanvas(W, H);
+const nextCanvas = makeCanvas(W, H);
+let trans = null;
+
+function startTransition() {
+  if (settings.transition === 'none') return;
+  prevCanvas.getContext('2d').drawImage(canvas, 0, 0, W, H);
+  const kind = settings.transition === 'random' ? TRANSITION_LIST[Math.floor(Math.random() * 8)] : settings.transition;
+  trans = { at: performance.now(), kind };
+}
+
+function applyTransition(p) {
+  const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+  const g = screenCtx;
+  g.save();
+  g.drawImage(prevCanvas, 0, 0);
+  switch (trans.kind) {
+    case 'fade':
+      g.globalAlpha = e;
+      g.drawImage(nextCanvas, 0, 0);
+      break;
+    case 'push': {
+      const off = e * W;
+      g.drawImage(prevCanvas, -off, 0);
+      g.drawImage(nextCanvas, W - off, 0);
+      break;
+    }
+    case 'wipe': {
+      const off = e * W;
+      g.drawImage(nextCanvas, 0, 0, off, H, 0, 0, off, H);
+      g.fillStyle = '#fff';
+      g.fillRect(off - 1, 0, 2, H);
+      break;
+    }
+    case 'blinds': {
+      const band = Math.floor(H / 10) + 1, open = e * band;
+      for (let y = 0; y < H; y += band) g.drawImage(nextCanvas, 0, y, W, open, 0, y, W, open);
+      break;
+    }
+    case 'checker':
+      for (let cy = 0; cy < H; cy += 17)
+        for (let cx = 0; cx < W; cx += 20)
+          if (((cx * 7919 + cy * 104729) % 97) / 97 < e) g.drawImage(nextCanvas, cx, cy, 20, 17, cx, cy, 20, 17);
+      break;
+    case 'iris':
+      g.beginPath();
+      g.arc(W / 2, H / 2, Math.max(0, e * 185), 0, Math.PI * 2);
+      g.clip();
+      g.drawImage(nextCanvas, 0, 0);
+      break;
+    case 'glitch': {
+      let seed = Math.floor(p * 12) * 2654435761 >>> 0;
+      for (let y = 0; y < H; y += 6) {
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        const useOld = ((seed >>> 16) % 100) > p * 100;
+        const dx = (((seed >>> 8) % 41) - 20) * (1 - p) * 2;
+        g.drawImage(useOld ? prevCanvas : nextCanvas, 0, y, W, 6, dx, y, W, 6);
+        if ((seed >>> 4) % 7 === 0 && p < 0.8) {
+          g.globalCompositeOperation = 'difference';
+          g.fillStyle = '#fff';
+          g.fillRect(0, y, W, 6);
+          g.globalCompositeOperation = 'source-over';
+        }
+      }
+      break;
+    }
+    case 'flash':
+      if (p >= 0.5) g.drawImage(nextCanvas, 0, 0);
+      g.fillStyle = `rgba(255,255,255,${p < 0.5 ? p * 2 : (1 - p) * 2})`;
+      g.fillRect(0, 0, W, H);
+      break;
+    default:
+      g.drawImage(nextCanvas, 0, 0);
+  }
+  g.restore();
 }
 
 // ---------- heure, décompte et effets (mêmes règles que la barrette) ----------
@@ -497,7 +695,16 @@ const fromLocalInput = (v) => (v ? Math.round(new Date(v).getTime() / 1000) : 0)
 function tick(now) {
   const dt = Math.min(100, now - lastTick);
   lastTick = now;
-  draw(dt);
+  if (trans && now - trans.at < TRANS_MS) {
+    // La nouvelle apparence est dessinée à part, puis mélangée à l'image d'avant.
+    ctx = nextCanvas.getContext('2d');
+    draw(dt);
+    ctx = screenCtx;
+    applyTransition((now - trans.at) / TRANS_MS);
+  } else {
+    trans = null;
+    draw(dt);
+  }
   requestAnimationFrame(tick);
 }
 
@@ -521,6 +728,8 @@ function fillForm() {
   $('textContent').value = sl.text.content;
   $('textColor').value = sl.text.color;
   setRadio('kind', sl.kind);
+  $('frame').value = sl.frame || 'none';
+  $('transition').value = settings.transition;
   $('clockSeconds').checked = sl.clock.seconds;
   $('clockDate').checked = sl.clock.date;
   $('cdTarget').value = toLocalInput(sl.countdown.target);
@@ -572,6 +781,7 @@ function renderTabs() {
 }
 
 function selectSlide(i) {
+  if (i !== current) startTransition();
   current = i;
   resetPlayback();
   renderTabs();
@@ -613,6 +823,18 @@ function bindForm() {
   on('textContent', 'input', (e) => { cur().text.content = e.target.value; textX = W; });
   on('textColor', 'input', (e) => { cur().text.color = e.target.value; });
   on('effect', 'change', (e) => { cur().text.effect = e.target.value; resetPlayback(); });
+  on('frame', 'change', (e) => { cur().frame = e.target.value; });
+  on('transition', 'change', (e) => {
+    settings.transition = e.target.value;
+    if (slides.length > 1) selectSlide((current + 1) % slides.length);
+  });
+  on('tryTransition', 'click', () => {
+    if (slides.length < 2) {
+      setMsg('Ajoute une deuxième apparence pour voir la transition.', true);
+      return;
+    }
+    selectSlide((current + 1) % slides.length);
+  });
   on('clockSeconds', 'change', (e) => { cur().clock.seconds = e.target.checked; });
   on('clockDate', 'change', (e) => { cur().clock.date = e.target.checked; });
   on('cdTarget', 'input', (e) => { cur().countdown.target = fromLocalInput(e.target.value); });
@@ -795,18 +1017,18 @@ const BACKGROUNDS = {
 };
 
 const TEMPLATES = [
-  { name: 'Noël, le décompte', bg: '#9e1620', fx: 'snow', slide: () => ({ kind: 'countdown', countdown: { target: nextDate(11, 25), label: 'Noel dans', done: 'Joyeux Noel !' }, text: { size: 2, speed: 50, effect: 'outline' } }) },
-  { name: 'Joyeux Noël', bg: '#0b5d36', fx: 'snow', slide: () => ({ text: { content: 'Joyeux Noel !', color: '#ffd84a', size: 2, speed: 0, effect: 'wave' } }) },
-  { name: 'Nouvel an', bg: '#12101c', fx: 'stars', slide: () => {
+  { name: 'Noël, le décompte', bg: '#9e1620', fx: 'snow', frame: 'xmas', slide: () => ({ kind: 'countdown', countdown: { target: nextDate(11, 25), label: 'Noel dans', done: 'Joyeux Noel !' }, text: { size: 2, speed: 50, effect: 'outline' } }) },
+  { name: 'Joyeux Noël', bg: '#0b5d36', fx: 'snow', frame: 'lights', slide: () => ({ text: { content: 'Joyeux Noel !', color: '#ffd84a', size: 2, speed: 0, effect: 'wave' } }) },
+  { name: 'Nouvel an', bg: '#12101c', fx: 'stars', frame: 'gold', slide: () => {
     const year = new Date().getFullYear() + 1;
     return { kind: 'countdown', countdown: { target: nextDate(0, 1), label: `${year} dans`, done: `Bonne annee ${year} !` }, text: { color: '#ffd84a', size: 2, speed: 50 } };
   } },
-  { name: 'Anniversaire', bg: '#22103a', fx: 'confetti', slide: () => ({ text: { content: 'Joyeux anniversaire !', size: 2, speed: 70, effect: 'rainbow' } }) },
-  { name: 'Coeurs', bg: '#2a0b16', fx: 'hearts', slide: () => ({ text: { content: 'love', color: '#ffffff', size: 3, speed: 0, effect: 'bounce' } }) },
-  { name: 'L’heure', bg: '#000000', slide: () => ({ kind: 'clock', text: { size: 3, speed: 0 } }) },
+  { name: 'Anniversaire', bg: '#22103a', fx: 'confetti', frame: 'rainbow', slide: () => ({ text: { content: 'Joyeux anniversaire !', size: 2, speed: 70, effect: 'rainbow' } }) },
+  { name: 'Coeurs', bg: '#2a0b16', fx: 'hearts', frame: 'hearts', slide: () => ({ text: { content: 'love', color: '#ffffff', size: 3, speed: 0, effect: 'bounce' } }) },
+  { name: 'L’heure', bg: '#000000', frame: 'neon', slide: () => ({ kind: 'clock', text: { size: 3, speed: 0 } }) },
   { name: 'Heure et date', bg: '#101820', slide: () => ({ kind: 'clock', clock: { seconds: false, date: true }, text: { size: 1, speed: 0, color: '#9fe0ff' } }) },
-  { name: 'Badge prénom', bg: '#ff5c28', ask: true, slide: (name) => ({ text: { content: `Salut, moi c'est ${name}`, size: 2, speed: 60, effect: 'bounce' } }) },
-  { name: 'Ask me about my hair clip', bg: '#000000', fx: 'stars', slide: () => ({ text: { content: 'ask me about my hair clip', size: 2, speed: 70, effect: 'typewriter' } }) },
+  { name: 'Badge prénom', bg: '#ff5c28', ask: true, frame: 'pixel', slide: (name) => ({ text: { content: `Salut, moi c'est ${name}`, size: 2, speed: 60, effect: 'bounce' } }) },
+  { name: 'Ask me about my hair clip', bg: '#000000', fx: 'stars', frame: 'film', slide: () => ({ text: { content: 'ask me about my hair clip', size: 2, speed: 70, effect: 'typewriter' } }) },
 ];
 
 function templateSlide(tpl, name) {
@@ -816,6 +1038,7 @@ function templateSlide(tpl, name) {
     ...base,
     ...part,
     bg: tpl.bg,
+    frame: tpl.frame || 'none',
     clock: { ...base.clock, ...part.clock },
     countdown: { ...base.countdown, ...part.countdown },
     text: { ...base.text, ...part.text },
@@ -839,6 +1062,11 @@ function openTemplates() {
       g.fillStyle = tpl.bg;
       g.fillRect(0, 0, W, H);
       if (bgFrames) g.drawImage(bgFrames[2].canvas, 0, 0);
+      if (sl.frame !== 'none') {
+        ctx = g;
+        drawFrameTheme(sl.frame, 1200);
+        ctx = screenCtx;
+      }
       g.font = `bold ${FONT_PX[sl.text.size]}px Helvetica, Arial, sans-serif`;
       g.textBaseline = 'middle';
       const txt = slideText(sl);
@@ -911,6 +1139,7 @@ async function send() {
       slides: slides.map((sl) => ({
         bg: sl.bg,
         kind: sl.kind,
+        frame: sl.frame,
         clock: sl.clock,
         countdown: { ...sl.countdown, label: toAscii(sl.countdown.label), done: toAscii(sl.countdown.done) },
         text: { ...sl.text, content: toAscii(sl.text.content) },
@@ -1152,12 +1381,14 @@ async function loadCurrent() {
     flip: Boolean(s.flip),
     stayOnline: s.stayOnline !== false,
     autoSwitch: s.autoSwitch || 0,
+    transition: s.transition || 'none',
   });
   slides = (s.slides && s.slides.length ? s.slides : [{}]).map((sl) => {
     const d = newSlide();
     return {
       bg: sl.bg || d.bg,
       kind: sl.kind || 'text',
+      frame: sl.frame || 'none',
       clock: { ...d.clock, ...sl.clock },
       countdown: { ...d.countdown, ...sl.countdown },
       text: { ...d.text, ...sl.text },
