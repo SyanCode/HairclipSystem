@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.10.0";
+static const char *FW_VERSION = "0.10.1";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -1764,7 +1764,16 @@ static uint16_t fade(uint16_t c, float a) { return spr.alphaBlend((uint8_t)(cons
 
 static void introText(const char *txt, int x, int y, const GFXfont *f, uint16_t c, float a, uint8_t datum = TL_DATUM) {
   if (a <= 0.01f) return;
+  // Une ligne trop longue pour l'écran passe à la taille de police en dessous.
+  static const GFXfont *const STEPS[] = {&FreeSansBold24pt7b, &FreeSansBold18pt7b, &FreeSansBold12pt7b, &FreeSansBold9pt7b};
+  int room = datum == MC_DATUM ? SCREEN_W - 16 : SCREEN_W - 8 - x;
   spr.setFreeFont(f);
+  for (int i = 0; i < 3 && spr.textWidth(txt) > room; i++) {
+    if (STEPS[i] == f) {
+      f = STEPS[i + 1];
+      spr.setFreeFont(f);
+    }
+  }
   spr.setTextDatum(datum);
   spr.setTextColor(fade(c, a));
   spr.drawString(txt, x, y);
@@ -1841,12 +1850,12 @@ static void drawIntro() {
       spr.fillRoundRect(36, 38, 34, 66, 4, fade(spr.color565(50, 50, 50), a));
       spr.fillRect(46, 108, 14, 3, fade(TFT_WHITE, a));
       for (int i = 0; i < 4; i++) {  // ce qui part du téléphone vers la barrette
-        int px = 84 + (int)((t / 6 + i * 22) % 88);
-        spr.fillRect(px, 70, 6, 6, fade(ACC, a * (1 - (px - 84) / 88.0f)));
+        int px = 84 + (int)((t / 8 + i * 10) % 36);
+        spr.fillRect(px, 70, 5, 5, fade(ACC, a * (1 - (px - 84) / 36.0f)));
       }
-      introText("Tout se change", 180, 38, &FreeSansBold12pt7b, TFT_WHITE, a);
-      introText("depuis ton", 180, 64, &FreeSansBold12pt7b, TFT_WHITE, ease(t, 250, 500));
-      introText("telephone.", 180, 90, &FreeSansBold12pt7b, ACC, ease(t, 500, 500));
+      introText("Tout se change", 130, 38, &FreeSansBold12pt7b, TFT_WHITE, a);
+      introText("depuis ton", 130, 64, &FreeSansBold12pt7b, TFT_WHITE, ease(t, 250, 500));
+      introText("telephone.", 130, 90, &FreeSansBold12pt7b, ACC, ease(t, 500, 500));
       introText("Sans appli, sans compte.", 30, 128, &FreeSans9pt7b, MUTED, ease(t, 1000, 600));
       break;
     }
@@ -1854,19 +1863,20 @@ static void drawIntro() {
       bool p14 = (t / 900) % 2 == 0;
       introKey(22, 26, "IO14", p14, ACC);
       introKey(22, 72, "BOOT", !p14, ACC);
-      introText("Apparence suivante", 100, 30, &FreeSansBold12pt7b, p14 ? TFT_WHITE : MUTED, 1);
-      introText("Ouvrir le menu", 100, 76, &FreeSansBold12pt7b, p14 ? MUTED : TFT_WHITE, 1);
+      introText("Apparence suivante", 100, 32, &FreeSansBold12pt7b, p14 ? TFT_WHITE : MUTED, 1);
+      introText("Ouvrir le menu", 100, 78, &FreeSansBold12pt7b, p14 ? MUTED : TFT_WHITE, 1);
       introText("IO14 maintenu 3 s : eteindre.", 22, 122, &FreeSans9pt7b, MUTED, ease(t, 600, 600));
       break;
     }
     case 5: {  // la batterie
       int fill = (int)(((t % 2400) / 2400.0f) * 64);
-      spr.drawRoundRect(26, 46, 76, 40, 6, TFT_WHITE);
-      spr.fillRect(102, 58, 5, 16, TFT_WHITE);
-      spr.fillRect(32, 52, fill, 28, fill > 50 ? spr.color565(80, 200, 110) : ACC);
-      introText("Recharge en USB-C.", 124, 44, &FreeSansBold12pt7b, TFT_WHITE, ease(t, 0, 500));
-      introText("Eteinte, elle ne", 124, 76, &FreeSans9pt7b, MUTED, ease(t, 400, 500));
-      introText("consomme rien.", 124, 96, &FreeSans9pt7b, MUTED, ease(t, 400, 500));
+      fill = fill * 52 / 64;
+      spr.drawRoundRect(22, 46, 64, 36, 6, TFT_WHITE);
+      spr.fillRect(86, 57, 4, 14, TFT_WHITE);
+      spr.fillRect(28, 52, fill, 24, fill > 40 ? spr.color565(80, 200, 110) : ACC);
+      introText("Recharge en USB-C.", 104, 40, &FreeSansBold12pt7b, TFT_WHITE, ease(t, 0, 500));
+      introText("Eteinte, elle ne", 104, 72, &FreeSans9pt7b, MUTED, ease(t, 400, 500));
+      introText("consomme rien.", 104, 92, &FreeSans9pt7b, MUTED, ease(t, 400, 500));
       introText("Rallumer : IO14 maintenu 1,5 s.", 26, 126, &FreeSans9pt7b, TFT_WHITE, ease(t, 900, 500));
       break;
     }
@@ -1875,8 +1885,8 @@ static void drawIntro() {
       float pulse = 0.55f + 0.45f * sinf(t / 260.0f);
       introKey(40, 100, "BOOT", false, ACC);
       spr.drawRoundRect(37, 97, 70, 37, 9, fade(ACC, pulse));
-      introText(introHasNet ? "associer ton telephone" : "la relier a ton telephone", 118, 106, &FreeSans9pt7b, TFT_WHITE,
-                ease(t, 300, 500));
+      introText("Appuie pour relier", 118, 100, &FreeSans9pt7b, TFT_WHITE, ease(t, 300, 500));
+      introText(introHasNet ? "ton telephone." : "ton telephone (Wi-Fi).", 118, 120, &FreeSans9pt7b, MUTED, ease(t, 300, 500));
       break;
     }
   }
