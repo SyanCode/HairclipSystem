@@ -152,6 +152,9 @@
             <input type="datetime-local" id="cdTarget">
             <input type="text" id="cdLabel" maxlength="40" placeholder="Avant le décompte, ex. : Noël dans" aria-label="Texte avant le décompte">
             <input type="text" id="cdDone" maxlength="60" placeholder="Le jour J, ex. : Joyeux Noël !" aria-label="Texte affiché le jour J">
+            <label class="switch"><input type="checkbox" id="cdSeconds"><span>Secondes</span></label>
+            <p class="hint">À 10 secondes de la fin, le décompte passe en grand ; à zéro, une minute de feux d’artifice.</p>
+            <button type="button" id="cdPreview" class="ghost">Voir le passage à zéro</button>
           </div>
           <label class="switch"><input type="checkbox" id="textShow" checked><span>Afficher un texte</span></label>
           <input type="text" id="textContent" maxlength="200" placeholder="Ton texte" aria-label="Texte affiché">

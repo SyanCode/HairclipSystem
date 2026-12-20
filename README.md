@@ -124,7 +124,8 @@ Au premier allumage, la barrette se présente en quelques écrans animés (ce qu
 boutons, sa batterie), puis affiche le QR pour la relier à un téléphone : pratique pour l'offrir.
 **Apparences** : un texte (avec effet : arc-en-ciel, vague, rebond, clignotement, machine à écrire,
 contour), l'**heure** (avec secondes ou date) ou un **compte à rebours** (« Noel dans 4j 03h 12m », puis
-un message le jour J). La barrette se met à l'heure par internet, ou avec le téléphone à chaque envoi.
+un message le jour J ; les secondes en option). Les 10 dernières secondes s'affichent en grand, puis
+une minute de feux d'artifice salue le passage à zéro. La barrette se met à l'heure par internet, ou avec le téléphone à chaque envoi.
 Chaque apparence peut avoir un **cadre** animé (néon, Noël, doré, guirlande, pixel art, cœurs,
 pellicule, arc-en-ciel), et le passage d'une apparence à l'autre une **transition** (fondu, glisser,
 rideau, stores, damier, cercle, glitch, flash blanc, ou au hasard).

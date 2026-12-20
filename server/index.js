@@ -127,6 +127,7 @@ function sanitizeSlide(input, dev) {
       target: Number.isFinite(target) && target > 0 ? Math.round(target) : 0,
       label: String(c.label ?? '').slice(0, 40),
       done: String(c.done ?? '').slice(0, 60),
+      seconds: Boolean(c.seconds),
     },
     text: {
       show: t.show !== false,

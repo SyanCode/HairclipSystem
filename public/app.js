@@ -155,7 +155,7 @@ function newSlide(text = '') {
     kind: 'text', // 'text', 'clock' (heure) ou 'countdown' (décompte)
     frame: 'none', // cadre : neon, xmas, gold, lights, pixel, hearts, film, rainbow
     clock: { seconds: false, date: false },
-    countdown: { target: 0, label: '', done: '' }, // target : secondes UTC
+    countdown: { target: 0, label: '', done: '', seconds: false }, // target : secondes UTC
     text: { show: true, content: text, color: '#ffffff', size: 2, speed: 60, position: 'center', effect: 'none' },
     // media.source : images d'origine ; media.frames : images prêtes à 320×170.
     media: null, // { kind, name, source: [{canvas, delay}], frames: [canvas], delays: [], hash, dirty, video }
@@ -401,6 +401,7 @@ function draw(dt) {
     ctx.drawImage(frames[frameIndex % frames.length], 0, 0);
   }
   if (slide.frame && slide.frame !== 'none') drawFrameTheme(slide.frame, performance.now());
+  if (drawFinale(slide)) return;
 
   const t = slide.text;
   const content = slideText(slide);
@@ -616,6 +617,68 @@ function applyTransition(p) {
 
 // ---------- heure, décompte et effets (mêmes règles que la barrette) ----------
 
+// Décalage de l'horloge de l'aperçu, pour « Voir le passage à zéro » (la barrette n'est pas concernée).
+let previewShift = 0;
+const nowSec = () => Date.now() / 1000 + previewShift;
+const CELEBRATE_S = 60;
+
+const hash32 = (x) => {
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  return (x ^ (x >>> 16)) >>> 0;
+};
+
+// Feux d'artifice : mêmes gerbes que la barrette.
+function drawFireworks(ms) {
+  const PERIOD = 420, LIFE = 1600;
+  for (let k = Math.max(0, Math.floor((ms - LIFE) / PERIOD)); k <= Math.floor(ms / PERIOD); k++) {
+    const age = ms - k * PERIOD;
+    if (age < 0 || age > LIFE) continue;
+    const h = hash32(k + 1);
+    const cx = 40 + (h % (W - 80)), cy = 30 + ((h >>> 8) % 70), hue = (h >>> 16) % 360;
+    const a = age / LIFE;
+    ctx.globalAlpha = 1 - a;
+    for (let i = 0; i < 36; i++) {
+      const ang = (i * 6.2832) / 36 + (h % 7) * 0.1;
+      const v = 65 + (hash32(h + i) % 40);
+      ctx.fillStyle = `hsl(${hue + i * 3} 100% 55%)`;
+      const sz = a < 0.5 ? 3 : 2;
+      ctx.fillRect(cx + Math.cos(ang) * v * a, cy + Math.sin(ang) * v * a + 45 * a * a, sz, sz);
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+// Les 10 dernières secondes en grand, puis la fête. Renvoie true si l'écran a été pris en charge.
+function drawFinale(slide) {
+  if (slide.kind !== 'countdown' || !slide.countdown.target) return false;
+  const t = nowSec();
+  const left = Math.ceil(slide.countdown.target - t);
+  if (left > 10 || left <= -CELEBRATE_S) return false;
+  const ms = Math.floor((t * 1000) % 1000);
+  if (left > 0) {
+    ctx.font = 'bold 64px Helvetica, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const dy = ms < 150 ? -6 : 0;
+    ctx.fillStyle = '#000';
+    ctx.fillText(String(left), W / 2 + 3, H / 2 + 3 + dy);
+    ctx.fillStyle = ms < 120 ? '#fff' : hsl(left * 36);
+    ctx.fillText(String(left), W / 2, H / 2 + dy);
+    ctx.textAlign = 'left';
+    if (ms < 120) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.strokeRect(4.5, 4.5, W - 9, H - 9); }
+    return true;
+  }
+  drawFireworks((t - slide.countdown.target) * 1000);
+  const msg = toAscii(slide.countdown.done) || toAscii(slide.countdown.label);
+  ctx.font = `bold ${FONT_PX[msg.length > 14 ? 1 : 2]}px Helvetica, Arial, sans-serif`;
+  ctx.textBaseline = 'middle';
+  const mw = ctx.measureText(msg).width;
+  const effect = Math.floor(performance.now() / 3000) % 2 ? 'rainbow' : 'wave';
+  drawEffectText({ ...slide.text, effect }, msg, Math.max(6, (W - mw) / 2), H / 2, true);
+  return true;
+}
+
 const DAYS_FR = ['dim', 'lun', 'mar', 'mer', 'jeu', 'ven', 'sam'];
 const MONTHS_FR = ['jan', 'fev', 'mars', 'avr', 'mai', 'juin', 'juil', 'aout', 'sept', 'oct', 'nov', 'dec'];
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -630,10 +693,10 @@ function slideText(slide) {
   if (slide.kind === 'countdown') {
     const c = slide.countdown;
     const label = toAscii(c.label);
-    const left = Math.floor(c.target - Date.now() / 1000);
+    const left = Math.floor(c.target - nowSec());
     if (!c.target || left <= 0) return toAscii(c.done) || label;
     const d = Math.floor(left / 86400), h = Math.floor(left / 3600) % 24, m = Math.floor(left / 60) % 60, sec = left % 60;
-    const v = d > 0 ? `${d}j ${pad2(h)}h ${pad2(m)}m` : `${pad2(h)}:${pad2(m)}:${pad2(sec)}`;
+    const v = d > 0 ? `${d}j ${pad2(h)}h ${pad2(m)}m${c.seconds ? ` ${pad2(sec)}s` : ''}` : `${pad2(h)}:${pad2(m)}:${pad2(sec)}`;
     return label ? `${label} ${v}` : v;
   }
   return toAscii(slide.text.content);
@@ -736,6 +799,7 @@ function fillForm() {
   $('cdTarget').value = toLocalInput(sl.countdown.target);
   $('cdLabel').value = sl.countdown.label;
   $('cdDone').value = sl.countdown.done;
+  $('cdSeconds').checked = Boolean(sl.countdown.seconds);
   $('effect').value = sl.text.effect || 'none';
   updateKindUi();
   setRadio('size', String(sl.text.size));
@@ -842,6 +906,16 @@ function bindForm() {
   on('cdTarget', 'input', (e) => { cur().countdown.target = fromLocalInput(e.target.value); });
   on('cdLabel', 'input', (e) => { cur().countdown.label = e.target.value; });
   on('cdDone', 'input', (e) => { cur().countdown.done = e.target.value; });
+  on('cdSeconds', 'change', (e) => { cur().countdown.seconds = e.target.checked; });
+  on('cdPreview', 'click', () => {
+    // L'aperçu fait comme s'il restait 12 s, joue la fin et la fête, puis revient à l'heure réelle.
+    const target = cur().countdown.target;
+    if (!target) return;
+    previewShift = target - Date.now() / 1000 - 12;
+    clearTimeout(window.cdPreviewTimer);
+    window.cdPreviewTimer = setTimeout(() => (previewShift = 0), 40000);
+    setMsg('Aperçu du passage à zéro (la barrette, elle, suit l’heure réelle).');
+  });
   document.querySelectorAll('input[name="kind"]').forEach((el) =>
     el.addEventListener('change', () => {
       const sl = cur();
@@ -1023,7 +1097,7 @@ const TEMPLATES = [
   { name: 'Joyeux Noël', bg: '#0b5d36', fx: 'snow', frame: 'lights', slide: () => ({ text: { content: 'Joyeux Noel !', color: '#ffd84a', size: 2, speed: 0, effect: 'wave' } }) },
   { name: 'Nouvel an', bg: '#12101c', fx: 'stars', frame: 'gold', slide: () => {
     const year = new Date().getFullYear() + 1;
-    return { kind: 'countdown', countdown: { target: nextDate(0, 1), label: `${year} dans`, done: `Bonne annee ${year} !` }, text: { color: '#ffd84a', size: 2, speed: 50 } };
+    return { kind: 'countdown', countdown: { target: nextDate(0, 1), label: `${year} dans`, done: `Bonne annee ${year} !`, seconds: true }, text: { color: '#ffd84a', size: 2, speed: 50 } };
   } },
   { name: 'Anniversaire', bg: '#22103a', fx: 'confetti', frame: 'rainbow', slide: () => ({ text: { content: 'Joyeux anniversaire !', size: 2, speed: 70, effect: 'rainbow' } }) },
   { name: 'Coeurs', bg: '#2a0b16', fx: 'hearts', frame: 'hearts', slide: () => ({ text: { content: 'love', color: '#ffffff', size: 3, speed: 0, effect: 'bounce' } }) },

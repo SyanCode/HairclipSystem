@@ -20,6 +20,7 @@
 #include "driver/gpio.h"
 #include "mbedtls/sha256.h"
 #include <time.h>
+#include <climits>
 #include <sys/time.h>
 #include "web_files.h"  // webapp embarquée (générée par tools/embed_web.py)
 
@@ -27,7 +28,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.14.0";
+static const char *FW_VERSION = "0.15.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -128,6 +129,7 @@ struct Slide {
   time_t target = 0;   // fin du compte à rebours (secondes UTC)
   String cdLabel;      // « Noel dans »
   String cdDone;       // affiché une fois l'heure passée
+  bool cdSeconds = false;  // décompte avec les secondes, même à plusieurs jours
   uint8_t frameTheme = 0;  // cadre : 0 aucun, 1 néon, 2 Noël, 3 doré, 4 guirlande, 5 pixel, 6 cœurs, 7 film, 8 arc-en-ciel
   String hash;
   uint8_t *frames = nullptr;  // images en PSRAM, déjà dans l'ordre d'octets du sprite
@@ -420,6 +422,7 @@ static void loadScene() {
         sl.target = (time_t)(js["countdown"]["target"] | 0.0);
         sl.cdLabel = asciiOnly(String(js["countdown"]["label"] | ""));
         sl.cdDone = asciiOnly(String(js["countdown"]["done"] | ""));
+        sl.cdSeconds = js["countdown"]["seconds"] | false;
         static const char *FRAMES[] = {"none", "neon", "xmas", "gold", "lights", "pixel", "hearts", "film", "rainbow"};
         String fr = String(js["frame"] | "none");
         sl.frameTheme = 0;
@@ -2343,6 +2346,45 @@ static void checkBatteryEmpty() {
   }
 }
 
+
+// ---------------------------------------------------------------- le jour J
+//
+// Les 10 dernières secondes d'un décompte s'affichent en grand ; à zéro, une minute de feux
+// d'artifice avec le message de fin en arc-en-ciel. Même chorégraphie que l'aperçu du site.
+static const long CELEBRATE_S = 60;
+
+// Secondes restantes d'un décompte (négatif une fois passé), ou LONG_MAX sans heure.
+static long countdownLeft(const Slide &sl) {
+  if (sl.kind != 2 || !sl.target || !timeValid()) return LONG_MAX;
+  return (long)((long long)sl.target - time(nullptr));
+}
+
+static uint32_t hash32(uint32_t x) {
+  x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16;
+  return x;
+}
+
+// Feux d'artifice : une gerbe toutes les 0,42 s, 36 étincelles qui retombent en s'éteignant.
+static void drawFireworks(uint32_t ms) {
+  const int PERIOD = 420, LIFE = 1600;
+  for (int k = max(0, (int)(ms - LIFE) / PERIOD); k <= (int)(ms / PERIOD); k++) {
+    int age = (int)ms - k * PERIOD;
+    if (age < 0 || age > LIFE) continue;
+    uint32_t h = hash32(k + 1);
+    int cx = 40 + h % (SCREEN_W - 80), cy = 30 + (h >> 8) % 70;
+    int hue = (h >> 16) % 360;
+    float a = age / (float)LIFE;
+    for (int i = 0; i < 36; i++) {
+      float ang = i * 6.2832f / 36 + (h % 7) * 0.1f;
+      float v = 65 + (hash32(h + i) % 40);
+      int x = cx + (int)(cosf(ang) * v * a);
+      int y = cy + (int)(sinf(ang) * v * a + 45 * a * a);
+      uint16_t c = spr.alphaBlend((uint8_t)((1 - a) * 255), hue565(hue + i * 3), TFT_BLACK);
+      spr.fillRect(x, y, a < 0.5f ? 3 : 2, a < 0.5f ? 3 : 2, c);
+    }
+  }
+}
+
 // Texte affiché par une apparence : le sien, l'heure, ou le compte à rebours.
 static String slideText(const Slide &sl) {
   if (sl.kind == 0) return sl.text;
@@ -2360,7 +2402,8 @@ static String slideText(const Slide &sl) {
   long long left = (long long)sl.target - now;
   if (left <= 0) return sl.cdDone.length() ? sl.cdDone : sl.cdLabel;
   int d = left / 86400, h = left / 3600 % 24, m = left / 60 % 60, sec = left % 60;
-  if (d > 0) snprintf(buf, sizeof(buf), "%dj %02dh %02dm", d, h, m);
+  if (d > 0 && sl.cdSeconds) snprintf(buf, sizeof(buf), "%dj %02dh %02dm %02ds", d, h, m, sec);
+  else if (d > 0) snprintf(buf, sizeof(buf), "%dj %02dh %02dm", d, h, m);
   else snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, sec);
   return sl.cdLabel.length() ? sl.cdLabel + " " + buf : String(buf);
 }
@@ -2505,7 +2548,10 @@ void loop() {
   }
 
   uint32_t now = millis();
-  if (settings.autoSwitch > 0 && slideCount > 1 && now - slideStarted >= (uint32_t)settings.autoSwitch * 1000) {
+  // Pendant le passage à zéro d'un décompte, on reste dessus (pas de changement automatique).
+  long holdLeft = countdownLeft(slides[currentSlide]);
+  bool holdFinale = holdLeft <= 10 && holdLeft > -CELEBRATE_S;
+  if (!holdFinale && settings.autoSwitch > 0 && slideCount > 1 && now - slideStarted >= (uint32_t)settings.autoSwitch * 1000) {
     currentSlide = (currentSlide + 1) % slideCount;
     slideChanged = true;
   }
@@ -2556,7 +2602,33 @@ void loop() {
   }
   if (sl.frameTheme) drawFrameTheme(sl.frameTheme, now);
 
-  if (sl.textShow && txt.length()) {
+  long left = countdownLeft(sl);
+  bool finale = left <= 10 && left > -CELEBRATE_S;
+  if (finale && left > 0) {
+    // 10, 9, 8… en grand, qui palpitent à chaque seconde
+    uint32_t ms = (uint32_t)(millis() % 1000);
+    spr.setFreeFont(&FreeSansBold24pt7b);
+    spr.setTextDatum(MC_DATUM);
+    String num = String(left);
+    uint16_t c = ms < 120 ? TFT_WHITE : hue565(left * 36);
+    int dy = ms < 150 ? -6 : 0;
+    spr.setTextColor(TFT_BLACK);
+    spr.drawString(num, SCREEN_W / 2 + 3, SCREEN_H / 2 + 3 + dy);
+    spr.setTextColor(c);
+    spr.drawString(num, SCREEN_W / 2, SCREEN_H / 2 + dy);
+    if (ms < 120) spr.drawRect(4, 4, SCREEN_W - 8, SCREEN_H - 8, TFT_WHITE);
+  } else if (finale) {
+    // Zéro : feux d'artifice, et le message de fin en arc-en-ciel qui ondule
+    drawFireworks((uint32_t)(-left) * 1000 + millis() % 1000);
+    static Slide party;
+    party.effect = 4;
+    party.textColor = sl.textColor;
+    String msg = sl.cdDone.length() ? sl.cdDone : sl.cdLabel;
+    spr.setFreeFont(fontFor(msg.length() > 14 ? 1 : 2));
+    int mw = spr.textWidth(msg);
+    party.effect = ((millis() / 3000) % 2) ? 1 : 4;
+    drawSlideText(party, msg, max(6, (SCREEN_W - mw) / 2), SCREEN_H / 2, true, now, slideStarted);
+  } else if (sl.textShow && txt.length()) {
     int x;
     if (sl.speed > 0) {
       textX -= sl.speed * dt;
