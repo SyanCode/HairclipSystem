@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.7.1";
+static const char *FW_VERSION = "0.8.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -1289,32 +1289,18 @@ static int readButton(Button &b) {
 
 // ---------------------------------------------------------------- extinction
 
-// Veille profonde : écran, rétroéclairage et Wi-Fi coupés. Un appui sur IO14
-// rallume la carte (elle redémarre et reprend la dernière apparence).
-static void powerOff() {
-  tft.setRotation(settings.flip ? 3 : 1);
-  tft.fillScreen(TFT_BLACK);
-  tft.setTextDatum(MC_DATUM);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setFreeFont(&FreeSansBold12pt7b);
-  tft.drawString("Extinction", SCREEN_W / 2, 70);
-  tft.setTextFont(2);
-  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  tft.drawString("Appuie sur IO14 pour rallumer", SCREEN_W / 2, 110);
-  delay(1500);
-  // Le bouton encore enfoncé réveillerait la carte tout de suite.
-  while (digitalRead(PIN_BTN_KEY) == LOW) delay(10);
-  delay(100);
+static const uint32_t WAKE_HOLD_MS = 1500;  // appui long pour rallumer : pas de réveil dans les cheveux
 
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_OFF);
-  ledcWrite(0, 0);
-  tft.writecommand(0x28);  // affichage coupé
-  tft.writecommand(0x10);  // contrôleur en veille
-  delay(120);
-
+// Veille profonde sans rien d'autre allumé : écran et son alimentation, rétroéclairage,
+// Wi-Fi, radio. Seul le bouton IO14 reste surveillé.
+static void deepSleepNow() {
+  if (WiFi.getMode() != WIFI_OFF) {
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+  }
   pinMode(PIN_BL, OUTPUT);
   digitalWrite(PIN_BL, LOW);
+  pinMode(PIN_POWER_ON, OUTPUT);
   digitalWrite(PIN_POWER_ON, LOW);
   gpio_hold_en((gpio_num_t)PIN_BL);
   gpio_hold_en((gpio_num_t)PIN_POWER_ON);
@@ -1326,9 +1312,208 @@ static void powerOff() {
   esp_deep_sleep_start();
 }
 
+static void powerOff() {
+  tft.setRotation(settings.flip ? 3 : 1);
+  tft.fillScreen(TFT_BLACK);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.setFreeFont(&FreeSansBold12pt7b);
+  tft.drawString("Extinction", SCREEN_W / 2, 70);
+  tft.setTextFont(2);
+  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+  tft.drawString("Maintiens IO14 pour rallumer", SCREEN_W / 2, 110);
+  delay(1500);
+  // Le bouton encore enfoncé réveillerait la carte tout de suite.
+  while (digitalRead(PIN_BTN_KEY) == LOW) delay(10);
+  delay(100);
+
+  ledcWrite(0, 0);
+  tft.writecommand(0x28);  // affichage coupé
+  tft.writecommand(0x10);  // contrôleur en veille
+  delay(120);
+  deepSleepNow();
+}
+
+// Réveil par IO14 : on ne rallume que si le bouton reste enfoncé 1,5 s.
+// Un simple effleurement rendort la carte avant même d'allumer l'écran.
+static void checkWakeHold() {
+  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_EXT0) return;
+  pinMode(PIN_BTN_KEY, INPUT_PULLUP);
+  uint32_t start = millis();
+  while (millis() - start < WAKE_HOLD_MS) {
+    if (digitalRead(PIN_BTN_KEY) == HIGH) deepSleepNow();
+    delay(10);
+  }
+}
+
+// ---------------------------------------------------------------- menu sur la barrette
+//
+// BOOT ouvre le menu. Dedans : IO14 passe à la ligne suivante, BOOT choisit.
+// Il se ferme seul après 10 s sans appui.
+
+enum MenuItem { M_SLIDE, M_BRIGHT, M_AUTO, M_FLIP, M_DIRECT, M_INFO, M_OFF, M_CLOSE, M_COUNT };
+static const char *MENU_LABELS[M_COUNT] = {
+  "Apparence", "Luminosite", "Changement auto", "Retourner l'ecran",
+  "Wi-Fi direct", "Infos", "Eteindre", "Fermer",
+};
+static const int BRIGHT_STEPS[] = {20, 40, 60, 80, 100};
+static const int AUTO_STEPS[] = {0, 5, 10, 30, 60, 300};
+static const uint32_t MENU_IDLE_MS = 10000;
+
+static bool menuOpen = false;
+static bool infoOpen = false;
+static int menuIndex = 0;
+static uint32_t menuSeen = 0;
+
+static String autoLabel(int s) {
+  if (s <= 0) return "non";
+  if (s < 60) return String(s) + " s";
+  return String(s / 60) + " min";
+}
+
+static String menuValue(int item) {
+  switch (item) {
+    case M_SLIDE: return String(currentSlide + 1) + "/" + String(slideCount);
+    case M_BRIGHT: return String(settings.brightness) + " %";
+    case M_AUTO: return autoLabel(settings.autoSwitch);
+    case M_FLIP: return settings.flip ? "oui" : "non";
+    case M_DIRECT: return apActive ? "allume" : "";
+    default: return "";
+  }
+}
+
+static int nextStep(const int *steps, int count, int current) {
+  for (int i = 0; i < count; i++) {
+    if (steps[i] > current) return steps[i];
+  }
+  return steps[0];
+}
+
+// Un réglage changé sur la barrette est écrit dans sa scène et renvoyé au site,
+// comme un changement fait en direct.
+static void saveSettings() {
+  File f = LittleFS.open("/scene.json", "r");
+  JsonDocument doc;
+  bool ok = f && !deserializeJson(doc, f);
+  if (f) f.close();
+  if (!ok) return;  // pas encore de scène : le réglage vaut jusqu'au prochain envoi
+  doc["brightness"] = settings.brightness;
+  doc["flip"] = settings.flip;
+  doc["autoSwitch"] = settings.autoSwitch;
+  f = LittleFS.open("/scene.json", "w");
+  serializeJson(doc, f);
+  f.close();
+  Preferences lprefs;
+  lprefs.begin("hc", false);
+  lprefs.putBool("lp", true);
+  lprefs.end();
+}
+
+static void drawMenu() {
+  spr.fillSprite(TFT_BLACK);
+  const int rowH = 30;
+  const int top = 14;
+  const int visible = 4;
+  int first = constrain(menuIndex - 1, 0, M_COUNT - visible);
+  for (int r = 0; r < visible; r++) {
+    int item = first + r;
+    int y = top + r * rowH;
+    bool sel = item == menuIndex;
+    if (sel) {
+      spr.fillRoundRect(8, y, SCREEN_W - 16, rowH - 4, 6, 0x2104);
+      spr.fillRect(8, y + 6, 3, rowH - 16, TFT_RED);
+    }
+    spr.setFreeFont(&FreeSansBold9pt7b);
+    spr.setTextDatum(ML_DATUM);
+    spr.setTextColor(item == M_OFF ? (sel ? TFT_RED : 0xB000) : (sel ? TFT_WHITE : TFT_LIGHTGREY));
+    spr.drawString(MENU_LABELS[item], 22, y + rowH / 2 - 2);
+    spr.setTextFont(2);
+    spr.setTextDatum(MR_DATUM);
+    spr.setTextColor(sel ? TFT_WHITE : TFT_DARKGREY);
+    spr.drawString(menuValue(item), SCREEN_W - 20, y + rowH / 2 - 2);
+  }
+  // Position dans la liste.
+  int barH = (SCREEN_H - 50) * visible / M_COUNT;
+  int barY = top + (SCREEN_H - 50 - barH) * first / (M_COUNT - visible);
+  spr.fillRect(SCREEN_W - 4, barY, 2, barH, TFT_DARKGREY);
+  spr.setTextFont(2);
+  spr.setTextDatum(BC_DATUM);
+  spr.setTextColor(TFT_DARKGREY);
+  spr.drawString("IO14 suivant   BOOT choisir", SCREEN_W / 2, SCREEN_H - 6);
+}
+
+static void drawInfo() {
+  spr.fillSprite(TFT_BLACK);
+  int mv = batteryMillivolts();
+  bool usb = onUsbPower();
+  int pct = constrain(map(mv, 3300, 4150, 0, 100), 0, 100);
+  String lines[5] = {
+    usb ? String("Alimentee en USB") : String("Batterie ") + pct + " %  (" + String(mv / 1000.0f, 2) + " V)",
+    wifiOnline ? String("Wi-Fi ") + WiFi.SSID() : String("Wi-Fi externe : aucun"),
+    apActive ? String("Wi-Fi direct : ") + apName() : String("Wi-Fi direct : eteint"),
+    String("Firmware ") + FW_VERSION,
+    String("Id ") + deviceId,
+  };
+  spr.setFreeFont(&FreeSansBold9pt7b);
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(TFT_WHITE);
+  spr.drawString("Infos", 16, 10);
+  spr.setTextFont(2);
+  for (int i = 0; i < 5; i++) {
+    spr.setTextColor(i == 0 ? TFT_WHITE : TFT_LIGHTGREY);
+    spr.drawString(lines[i], 16, 38 + i * 20);
+  }
+  spr.setTextDatum(BC_DATUM);
+  spr.setTextColor(TFT_DARKGREY);
+  spr.drawString("Un bouton pour revenir", SCREEN_W / 2, SCREEN_H - 6);
+}
+
+// Renvoie true si l'apparence a changé (l'affichage repart de zéro).
+static bool menuSelect() {
+  switch (menuIndex) {
+    case M_SLIDE:
+      if (slideCount > 1) {
+        currentSlide = (currentSlide + 1) % slideCount;
+        return true;
+      }
+      break;
+    case M_BRIGHT:
+      settings.brightness = nextStep(BRIGHT_STEPS, 5, settings.brightness);
+      setBrightness(settings.brightness);
+      saveSettings();
+      break;
+    case M_AUTO:
+      settings.autoSwitch = nextStep(AUTO_STEPS, 6, settings.autoSwitch);
+      saveSettings();
+      break;
+    case M_FLIP:
+      settings.flip = !settings.flip;
+      tft.setRotation(settings.flip ? 3 : 1);
+      saveSettings();
+      break;
+    case M_DIRECT:
+      menuOpen = false;
+      apRequested = true;
+      directPage = 0;
+      syncRequested = true;
+      break;
+    case M_INFO:
+      infoOpen = true;
+      break;
+    case M_OFF:
+      powerOff();
+      break;
+    case M_CLOSE:
+      menuOpen = false;
+      break;
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------- démarrage
 
 void setup() {
+  checkWakeHold();
   // Relâche les broches maintenues pendant la veille.
   gpio_hold_dis((gpio_num_t)PIN_BL);
   gpio_hold_dis((gpio_num_t)PIN_POWER_ON);
@@ -1422,26 +1607,40 @@ void loop() {
 
   int boot = readButton(btnBoot);
   int key = readButton(btnKey);
-  // BOOT : allume le Wi-Fi de la barrette et montre les QR (Wi-Fi, puis adresse), puis ferme.
-  if (boot == 1) {
-    if (directPage < 0) {
-      apRequested = true;
-      directPage = 0;
-      syncRequested = true;  // en mode économie, se reconnecte aussi au serveur
-    } else {
-      directPage = directPage == 0 ? 1 : -1;
-    }
-  }
-  // BOOT maintenu : coupe le Wi-Fi de la barrette tout de suite.
-  if (boot == 2) {
-    apStopRequested = true;
-    directPage = -1;
-  }
+  // IO14 maintenu 3 s : éteint, où qu'on soit.
   if (key == 2) powerOff();
-  if (key == 1 && slideCount > 1) {
-    currentSlide = (currentSlide + 1) % slideCount;
-    slideChanged = true;
-    indicatorUntil = millis() + 1200;
+
+  if (directPage >= 0) {
+    // Écrans QR du mode direct : BOOT passe au suivant puis ferme, IO14 ferme.
+    if (boot == 1) directPage = directPage == 0 ? 1 : -1;
+    if (key == 1) directPage = -1;
+    if (boot == 2) {
+      apStopRequested = true;
+      directPage = -1;
+    }
+  } else if (infoOpen) {
+    if (boot == 1 || key == 1) {
+      infoOpen = false;
+      menuSeen = millis();
+    }
+  } else if (menuOpen) {
+    if (boot || key) menuSeen = millis();
+    if (key == 1) menuIndex = (menuIndex + 1) % M_COUNT;
+    if (boot == 1 && menuSelect()) slideChanged = true;
+    if (millis() - menuSeen > MENU_IDLE_MS) menuOpen = false;
+  } else {
+    // Hors menu : IO14 change d'apparence, BOOT ouvre le menu.
+    if (boot == 1) {
+      menuOpen = true;
+      menuIndex = 0;
+      menuSeen = millis();
+    }
+    if (boot == 2) apStopRequested = true;
+    if (key == 1 && slideCount > 1) {
+      currentSlide = (currentSlide + 1) % slideCount;
+      slideChanged = true;
+      indicatorUntil = millis() + 1200;
+    }
   }
 
   int page = directPage;
@@ -1466,6 +1665,15 @@ void loop() {
   if (settings.autoSwitch > 0 && slideCount > 1 && now - slideStarted >= (uint32_t)settings.autoSwitch * 1000) {
     currentSlide = (currentSlide + 1) % slideCount;
     slideChanged = true;
+  }
+
+  if (menuOpen || infoOpen) {
+    if (infoOpen) drawInfo();
+    else drawMenu();
+    spr.pushSprite(0, 0);
+    lastTick = now;
+    delay(20);
+    return;
   }
 
   Slide &sl = slides[currentSlide];

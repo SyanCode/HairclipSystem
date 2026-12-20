@@ -91,7 +91,8 @@ ordinateur, **sans application à installer**, sans compte, et même sans intern
 > Une mise à jour du firmware conserve les apparences, les réseaux Wi-Fi et l'appairage.
 
 **2. Se connecter** : la barrette affiche un QR code au premier démarrage. Scanne-le pour rejoindre
-son Wi-Fi, appuie sur `BOOT`, puis scanne le second QR pour ouvrir l'appli.
+son Wi-Fi, appuie sur `BOOT`, puis scanne le second QR pour ouvrir l'appli. Plus tard, le QR se
+retrouve dans le menu de la barrette (`BOOT`, puis « Wi-Fi direct »).
 
 **3. Personnaliser** : ajoute tes apparences, touche **Envoyer**. C'est affiché.
 
@@ -102,7 +103,7 @@ son Wi-Fi, appuie sur `BOOT`, puis scanne le second QR pour ouvrir l'appli.
 | **Depuis** | iPhone, Android, ordinateur | Ordinateur (Chrome, Edge) | Partout, sur hairclip.sxncorp.fr |
 | **Internet** | Non | Non | Oui, pour la barrette et le téléphone |
 | **Préparation** | Aucune | Aucune | Un Wi-Fi enregistré dans la barrette |
-| **Comment** | `BOOT`, puis scanner les deux QR | **Brancher en USB** sur le site | Lien **Utiliser aussi à distance** |
+| **Comment** | Menu « Wi-Fi direct », puis scanner les deux QR | **Brancher en USB** sur le site | Lien **Utiliser aussi à distance** |
 
 > [!NOTE]
 > Safari ne donne aucun accès à l'USB : sur iPhone, la modification se fait en Wi-Fi direct ou à
@@ -115,8 +116,20 @@ le site affiche toujours ce qu'il y a réellement sur la barrette.
 
 | Bouton | Appui court | Appui long (3 s) |
 |---|---|---|
-| `BOOT` · GPIO 0 | Allume le Wi-Fi direct et affiche les QR codes (Wi-Fi, puis appli) | Coupe le Wi-Fi direct |
-| `IO14` · GPIO 14 | Apparence suivante | Éteint la barrette ; un appui la rallume |
+| `BOOT` · GPIO 0 | Ouvre le menu ; dans le menu, choisit la ligne | Coupe le Wi-Fi direct |
+| `IO14` · GPIO 14 | Apparence suivante ; dans le menu, ligne suivante | Éteint la barrette |
+
+Le menu donne accès à l'apparence, la luminosité, le changement automatique, le retournement de
+l'écran, le Wi-Fi direct (QR codes), les infos (batterie, réseau, version) et l'extinction. Il se
+ferme seul après 10 s. Les réglages changés ici sont renvoyés au site.
+
+**Éteinte**, la barrette est en veille profonde : écran, son alimentation, rétroéclairage et radio
+coupés. Pour la rallumer, maintiens `IO14` 1,5 s ; un simple effleurement la laisse éteinte.
+
+> [!NOTE]
+> Aucun logiciel ne peut couper complètement la batterie : la carte reste reliée à elle (pont de
+> mesure de tension, régulateur), ce qui laisse une très faible consommation. Pour un vrai zéro
+> pendant un long rangement, débranche la batterie ou ajoute un petit interrupteur sur son fil `+`.
 
 Le Wi-Fi direct se coupe seul trois minutes après le départ du dernier téléphone. Un Wi-Fi externe
 (box, partage de connexion) est facultatif : l'appli le propose à la première connexion et le
