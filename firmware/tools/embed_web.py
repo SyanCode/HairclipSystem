@@ -12,6 +12,8 @@ FILES = [
     ("/usb.js", "usb.js", "text/javascript; charset=utf-8"),
     ("/style.css", "style.css", "text/css; charset=utf-8"),
     ("/favicon.svg", "favicon.svg", "image/svg+xml"),
+    ("/mentions-legales", "mentions-legales.html", "text/html; charset=utf-8"),
+    ("/confidentialite", "confidentialite.html", "text/html; charset=utf-8"),
     ("/fonts/geist.woff2", "fonts/geist.woff2", "font/woff2"),
     ("/fonts/doto.woff2", "fonts/doto.woff2", "font/woff2"),
 ]

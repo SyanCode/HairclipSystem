@@ -141,7 +141,7 @@ kbd {
 }
 
 /* Accueil */
-.pair { display: grid; gap: 32px; padding: 24px 0 48px; }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; padding: 24px 0 48px; }
 .pair h1 { font-size: 32px; line-height: 1.1; margin: 0 0 12px; letter-spacing: -0.02em; }
 .lead { font-size: 17px; color: var(--ink-2); max-width: 36rem; }
 .steps { margin: 24px 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 12px; }
@@ -152,12 +152,14 @@ kbd {
 .pair-form .row > input { flex: 1; min-width: 0; }
 
 /* Éditeur */
-.editor { display: grid; gap: 24px; padding-bottom: 24px; }
-.stage { display: grid; gap: 12px; }
+.editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; padding-bottom: 24px; }
+.stage, .controls, .pair > * { min-width: 0; }
+.stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .keys-help { font-size: 13px; color: var(--ink-3); text-align: center; }
 
 .slides-bar { display: flex; gap: 8px; align-items: center; }
-.slide-tabs { display: flex; gap: 4px; flex: 1; overflow-x: auto; }
+.slide-tabs { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.slide-tab { flex: none; }
 .slide-tab {
   min-width: 40px;
   height: 40px;
@@ -384,6 +386,27 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; }
 .legal ul { padding-left: 20px; }
 .legal li { margin-bottom: 4px; }
 .legal a { color: var(--ink); text-underline-offset: 3px; }
+
+.notfound { min-height: calc(100vh - 160px); display: grid; align-content: center; gap: 12px; }
+.notfound h1 { margin: 0; }
+.notfound .code { font: 800 64px/1 var(--dots); color: var(--accent); margin: 0; }
+
+/* Petits téléphones */
+@media (max-width: 374px) {
+  main, .top, .foot { padding: 0 12px; }
+  .plate { padding: 10px; }
+  .board { padding: 6px 6px 6px 12px; gap: 6px; }
+  .pair h1 { font-size: 28px; }
+  .slide-tab { min-width: 36px; }
+  .grid2 { grid-template-columns: 1fr; }
+}
+
+/* Tablettes : une colonne plus large */
+@media (min-width: 600px) and (max-width: 899px) {
+  main, .top, .foot { max-width: 680px; padding: 0 24px; }
+  .pair h1 { font-size: 40px; }
+  .pair-visual { width: 100%; max-width: 520px; margin: 0 auto; }
+}
 
 /* Ordinateur : la barrette reste visible pendant les réglages */
 @media (min-width: 900px) {

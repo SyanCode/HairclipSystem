@@ -395,23 +395,49 @@ const MIME = {
   '.webmanifest': 'application/manifest+json',
 };
 
+// Adresses propres : /mentions-legales sert mentions-legales.html, et l'ancienne
+// adresse en .html redirige vers la nouvelle.
 async function serveStatic(req, res, url) {
   let rel = decodeURIComponent(url.pathname);
+  if (rel.endsWith('.html')) {
+    const clean = rel === '/index.html' ? '/' : rel.slice(0, -'.html'.length);
+    res.writeHead(301, { Location: clean + url.search, 'Cache-Control': 'public, max-age=86400' });
+    return res.end();
+  }
+  if (rel.length > 1 && rel.endsWith('/')) rel = rel.slice(0, -1);
   if (rel === '/' || rel === '') rel = '/index.html';
+  else if (!path.extname(rel)) rel += '.html';
   const file = path.normalize(path.join(PUBLIC_DIR, rel));
-  if (!file.startsWith(PUBLIC_DIR + path.sep)) throw httpError(404, 'Introuvable.');
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) return sendNotFound(res);
   let data;
   try {
     data = await fsp.readFile(file);
   } catch {
-    throw httpError(404, 'Introuvable.');
+    return sendNotFound(res);
   }
+  const page = path.extname(file) === '.html';
   res.writeHead(200, {
     'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
     'Content-Length': data.length,
-    'Cache-Control': rel === '/index.html' ? 'no-cache' : 'public, max-age=300',
+    'Cache-Control': page ? 'no-cache' : 'public, max-age=300',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
+  });
+  res.end(data);
+}
+
+async function sendNotFound(res) {
+  let data;
+  try {
+    data = await fsp.readFile(path.join(PUBLIC_DIR, '404.html'));
+  } catch {
+    return send(res, 404, 'Introuvable.');
+  }
+  res.writeHead(404, {
+    'Content-Type': MIME['.html'],
+    'Content-Length': data.length,
+    'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
   });
   res.end(data);
 }
