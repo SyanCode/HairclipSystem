@@ -284,6 +284,7 @@ function noteDeviceSeen(dev, url) {
 
 // Dernière trace de refus par barrette et action (une ligne toutes les 10 min au plus).
 const refusals = new Map();
+const REKEY_AFTER_MS = 10 * 60 * 1000;
 
 // Routes de l'API : /api/d/<id>/<action>[/<hash>]
 async function handleApi(req, res, url) {
@@ -310,7 +311,18 @@ async function handleApi(req, res, url) {
       devices.set(id, dev);
       console.log(`Nouvelle barrette enregistrée : ${id}`);
     }
-    authorize(req, dev);
+    // Une barrette reflashée avec effacement complet recrée sa clé : si l'ancienne clé ne s'est pas
+    // manifestée depuis 10 min, la nouvelle la remplace (sinon deux barrettes se disputeraient l'id).
+    if (sha256(token) !== dev.tokenHash && Date.now() - (dev.lastSeen || 0) > REKEY_AFTER_MS) {
+      dev.tokenHash = sha256(token);
+      console.log(`Nouvelle clé adoptée pour ${id} (barrette réinitialisée)`);
+    }
+    try {
+      authorize(req, dev);
+    } catch (err) {
+      console.log(`Refus hello pour ${id} : clé différente, l'ancienne a servi il y a moins de 10 min`);
+      throw err;
+    }
     dev.fw = String(body.fw || '').slice(0, 32);
     noteDeviceSeen(dev, url);
     await saveDevice(dev);

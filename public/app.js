@@ -858,7 +858,7 @@ async function loadCurrent() {
   } catch (err) {
     if (err.status === 401) {
       setMsg('Cette barrette ne s’est encore jamais connectée au serveur. Allume-la et vérifie son Wi-Fi.', true);
-      deviceLog = { lines: [], source: `Le serveur n’a jamais eu de nouvelles de la barrette ${device.id}. Elle n’arrive pas à sortir sur internet : branche-la en USB ou passe en Wi-Fi direct pour lire son journal (raison exacte de l’échec Wi-Fi).` };
+      deviceLog = { lines: [], source: `Le serveur refuse la clé de la barrette ${device.id} : elle ne s’est jamais annoncée avec cette clé (pas d’accès internet, ou clé recréée par un flash). Branche-la en USB ou passe en Wi-Fi direct pour lire son journal.` };
       renderJournal();
       return;
     }

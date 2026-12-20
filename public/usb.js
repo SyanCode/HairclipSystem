@@ -94,9 +94,12 @@ class HairclipUsb {
       if (nl >= 0) {
         const line = new TextDecoder().decode(this.buf.subarray(0, nl)).trim();
         this.buf = this.buf.slice(nl + 1);
-        if (line.startsWith('@')) {
+        // Une réponse commence par « @{ ». Si le « @ » s'est perdu en route, on la reconnaît quand même.
+        const at = line.indexOf('@{');
+        const start = at >= 0 ? at + 1 : line.startsWith('{"') && line.includes('"op"') ? 0 : -1;
+        if (start >= 0) {
           try {
-            return JSON.parse(line.slice(1));
+            return JSON.parse(line.slice(start));
           } catch {
             this.onLog('USB : réponse illisible (octets perdus sur le câble)');
             continue;

@@ -25,7 +25,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.9.1";
+static const char *FW_VERSION = "0.9.2";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -1179,7 +1179,8 @@ static bool usbWriteAll(const uint8_t *p, size_t n) {
 }
 
 static void usbReply(JsonDocument &d) {
-  String out = "@";
+  // Le premier octet après un silence peut se perdre sur le câble : on sacrifie un saut de ligne.
+  String out = "\n@";
   serializeJson(d, out);
   out += '\n';
   usbWriteAll((const uint8_t *)out.c_str(), out.length());
