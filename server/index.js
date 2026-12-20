@@ -434,7 +434,23 @@ server.requestTimeout = 0;
 server.headersTimeout = 30000;
 server.keepAliveTimeout = 65000;
 
+// Une barrette restée 12 mois sans se connecter est effacée (fiche et médias),
+// comme l'annonce la politique de confidentialité.
+const INACTIVE_MS = 365 * 24 * 3600 * 1000;
+async function purgeInactive() {
+  for (const dev of [...devices.values()]) {
+    const last = dev.lastSeen || dev.createdAt || 0;
+    if (Date.now() - last < INACTIVE_MS) continue;
+    devices.delete(dev.id);
+    await fsp.rm(deviceFile(dev.id), { force: true });
+    await fsp.rm(assetDir(dev.id), { recursive: true, force: true });
+    console.log(`Barrette inactive effacée : ${dev.id}`);
+  }
+}
+
 loadDevices();
+purgeInactive().catch((err) => console.error(err));
+setInterval(() => purgeInactive().catch((err) => console.error(err)), 24 * 3600 * 1000).unref();
 server.listen(PORT, () => {
   console.log(`Hairclip sur le port ${PORT}, données dans ${DATA_DIR}`);
 });
