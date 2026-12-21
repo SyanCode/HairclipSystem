@@ -1583,6 +1583,16 @@ function startEditor() {
   setInterval(refreshStatus, 10000);
 }
 
+// Câble ou Bluetooth accepté : ce téléphone devient associé (il retrouvera la barrette à distance).
+function rememberPair(st) {
+  if (device || !st || !st.pair) return;
+  const [id, token] = st.pair.split('-');
+  if (!id || !token) return;
+  device = { id, token };
+  localStorage.setItem('hairclip.device', JSON.stringify(device));
+  logLine(`Ce téléphone est maintenant associé à la barrette ${id}`);
+}
+
 // Bluetooth : mêmes commandes que l'USB. Un téléphone pas encore associé l'est en sortant,
 // grâce au lien d'association que la barrette renvoie une fois BOOT appuyé.
 async function connectBle() {
@@ -1603,14 +1613,7 @@ async function connectBle() {
     link.close();
     return;
   }
-  if (!device && st.pair) {
-    const [id, token] = st.pair.split('-');
-    if (id && token) {
-      device = { id, token };
-      localStorage.setItem('hairclip.device', JSON.stringify(device));
-      logLine(`Bluetooth : ce téléphone est maintenant associé à ${id}`);
-    }
-  }
+  rememberPair(st);
   usb = link;
   $('bleConnect').textContent = 'Connectée en Bluetooth';
   setMsg('Barrette reliée en Bluetooth : tes changements passent sans fil, sans Wi-Fi.');
@@ -1618,7 +1621,8 @@ async function connectBle() {
 }
 
 async function connectUsb() {
-  const link = new HairclipUsb();
+  // Ordinateur : port série du web ; téléphone Android : WebUSB.
+  const link = HairclipUsb.supported() ? new HairclipUsb() : new HairclipWebUsb();
   link.onLog = logLine;
   link.onDisconnect = () => {
     usb = null;
@@ -1626,13 +1630,15 @@ async function connectUsb() {
     $('usbConnect').textContent = 'Modifier par câble USB';
     if (!device) location.reload();
   };
+  let st;
   try {
-    await link.connect();
+    st = await link.connect();
   } catch (err) {
     if (err.name !== 'NotFoundError') setMsg(err.message || 'Connexion USB impossible.', true);
     $('usbErr').textContent = err.name === 'NotFoundError' ? '' : (err.message || 'Connexion USB impossible.');
     return;
   }
+  rememberPair(st);
   usb = link;
   $('usbConnect').textContent = 'Connectée par USB';
   setMsg('Barrette branchée en USB : tes changements passent par le câble.');
@@ -1646,7 +1652,7 @@ function start() {
     setTimeout(() => ($('journalCopy').textContent = 'Copier'), 1500);
   });
   logLine(`Page ouverte : ${LOCAL ? 'Wi-Fi direct' : device ? `barrette ${device.id} associée` : 'aucune barrette associée'}`);
-  if (!LOCAL && window.HairclipUsb && HairclipUsb.supported()) {
+  if (!LOCAL && window.HairclipUsb && (HairclipUsb.supported() || (window.HairclipWebUsb && HairclipWebUsb.supported()))) {
     $('usbPair').hidden = false;
     $('usbPairBtn').addEventListener('click', connectUsb);
     $('usbLine').hidden = false;

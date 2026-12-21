@@ -129,6 +129,10 @@ une minute de feux d'artifice salue le passage à zéro. La barrette se met à l
 Chaque apparence peut avoir un **cadre** animé (néon, Noël, doré, guirlande, pixel art, cœurs,
 pellicule, arc-en-ciel), et le passage d'une apparence à l'autre une **transition** (fondu, glisser,
 rideau, stores, damier, cercle, glitch, flash blanc, ou au hasard).
+**Câble depuis un téléphone** : sur Android, Chrome se relie à la barrette par câble (WebUSB), avec un
+adaptateur OTG (USB-C mâle vers USB-A femelle) qui fait aussi passer le courant. Sur iPhone, aucun navigateur
+n'a accès à l'USB : passe par le Bluetooth (appli Bluefy), le Wi-Fi direct ou internet.
+
 **Bluetooth** : le site peut aussi se relier à la barrette en Bluetooth (Chrome ou Edge sur ordinateur
 et Android ; sur iPhone, l'appli Bluefy, car Safari ne le permet pas). Mêmes possibilités qu'en USB, sans
 fil ni Wi-Fi. Un téléphone déjà associé se connecte avec la clé de la barrette ; un nouveau doit être
