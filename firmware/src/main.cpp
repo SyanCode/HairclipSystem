@@ -30,7 +30,7 @@
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.16.1";
+static const char *FW_VERSION = "0.17.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -60,6 +60,15 @@ volatile bool syncRequested = false;   // bouton -> net : se reconnecter mainten
 volatile bool apRequested = false;     // bouton -> local : allumer le Wi-Fi de la barrette
 volatile bool apActive = false;
 volatile bool apStopRequested = false;
+// Mode éco : copies des réglages lues par les autres tâches (posées d'un coup, une fois la scène lue).
+volatile bool ecoMode = false;
+volatile bool stayOnlineMode = true;
+volatile bool bleWakeRequested = false;  // bouton -> local : rallumer le Bluetooth (coupé en mode éco)
+volatile bool bleOn = false;
+static const uint32_t ECO_SYNC_MS = 10UL * 60 * 1000;  // Wi-Fi rallumé brièvement, pour prendre les changements du site
+static const uint32_t ECO_BLE_MS = 3UL * 60 * 1000;    // Bluetooth coupé après 3 min sans téléphone
+static const uint32_t ECO_FRAME_MS = 40;               // 25 images par seconde
+static const uint32_t ECO_REFRESH_MS = 500;            // image fixe : redessinée deux fois par seconde (jauge, heure)
 volatile int directPage = -1;          // écran QR : -1 caché, 0 Wi-Fi direct, 1 adresse, 2 appairage
 static void introStart();  // présentation (définie plus bas, avec l'affichage)
 volatile int downloadPct = -1;         // -1 : pas de téléchargement en cours
@@ -143,6 +152,7 @@ struct Settings {
   int brightness = 80;
   bool flip = false;
   bool stayOnline = true;
+  bool eco = false;    // économie : puce ralentie, 25 images/s, radios coupées au repos
   int autoSwitch = 0;  // secondes entre deux apparences, 0 = au bouton
   int batteryShow = 1;  // jauge à l'écran : 0 jamais, 1 si faible (20 % ou moins), 2 toujours
   int transition = 0;  // 0 aucune, 1 fondu, 2 glisser, 3 rideau, 4 stores, 5 damier, 6 cercle, 7 glitch, 8 flash, 9 au hasard
@@ -417,6 +427,7 @@ static void loadScene() {
       settings.brightness = doc["brightness"] | 80;
       settings.flip = doc["flip"] | false;
       settings.stayOnline = doc["stayOnline"] | true;
+      settings.eco = doc["eco"] | false;
       settings.autoSwitch = doc["autoSwitch"] | 0;
       applyTimezone(doc["tz"] | "");
       String bs = String(doc["battery"] | "low");
@@ -478,6 +489,8 @@ static void loadScene() {
   if (currentSlide >= slideCount) currentSlide = 0;
   tft.setRotation(settings.flip ? 3 : 1);
   setBrightness(settings.brightness);
+  ecoMode = settings.eco;
+  stayOnlineMode = settings.stayOnline;
 }
 
 // Images d'une apparence (une apparence peut réutiliser le média d'une autre).
@@ -736,6 +749,11 @@ static bool localPending() {
   return lp;
 }
 
+// Éteint la radio Wi-Fi pendant une attente, sauf si le Wi-Fi direct s'en sert.
+static void wifiRest() {
+  if (!apActive && !apRequested && WiFi.getMode() != WIFI_OFF) WiFi.mode(WIFI_OFF);
+}
+
 static void netTask(void *) {
   WiFiClientSecure client;
   // Le certificat n'est pas vérifié : le jeton ne protège que l'affichage de la barrette.
@@ -758,8 +776,12 @@ static void netTask(void *) {
       }
       syncRequested = false;
       if (!connectWifi()) {
-        // Pas de réseau connu à portée : on réessaie dans 30 s (ou sur appui).
-        for (int i = 0; i < 300 && !syncRequested; i++) delay(100);
+        // Pas de réseau connu à portée : on réessaie dans 30 s (ou sur appui). En mode éco,
+        // dans 10 min et radio éteinte : chercher un réseau est ce qui coûte le plus.
+        for (uint32_t t0 = millis(); !syncRequested && millis() - t0 < (ecoMode ? ECO_SYNC_MS : 30000UL);) {
+          if (ecoMode) wifiRest();
+          delay(100);
+        }
         syncRequested = false;
         continue;
       }
@@ -821,17 +843,22 @@ static void netTask(void *) {
         continue;
       }
       version = applyPayload(client, body, version);
-      // Mode économie : on coupe le Wi-Fi une fois à jour, jusqu'au prochain appui.
-      if (!settings.stayOnline && !reloadScene) {
+      // Wi-Fi coupé une fois à jour : jusqu'au prochain appui si « Rester connectée » est décoché,
+      // sinon (mode éco) pendant 10 min, le temps de reprendre les changements du site.
+      if ((!stayOnlineMode || ecoMode) && !reloadScene) {
         // Laisse quelques secondes à l'heure réseau avant de couper.
         for (int i = 0; i < 20 && !timeValid(); i++) delay(250);
         saveClock();
-        hcLog("À jour, Wi-Fi coupé jusqu'au prochain appui (économie)");
+        hcLog(stayOnlineMode ? "À jour, Wi-Fi coupé 10 min (mode éco)" : "À jour, Wi-Fi coupé jusqu'au prochain appui (économie)");
         WiFi.disconnect(true);
         if (!apActive) WiFi.mode(WIFI_OFF);
         wifiOnline = false;
         helloDone = false;
-        while (!syncRequested) delay(100);
+        for (uint32_t t0 = millis(); !syncRequested;) {
+          if (stayOnlineMode && (!ecoMode || millis() - t0 > ECO_SYNC_MS)) break;
+          wifiRest();
+          delay(100);
+        }
         syncRequested = false;
       }
     } else if (code == 401) {
@@ -1263,11 +1290,14 @@ static void stopDirect() {
   directPage = -1;
 }
 
+static void bleTick();  // Bluetooth, plus bas
+
 static void localTask(void *) {
   for (;;) {
+    bleTick();
     if (apRequested) {
-      apRequested = false;
       if (!apActive) startDirect();
+      apRequested = false;  // après : tant qu'il est levé, la tâche réseau laisse la radio allumée
       lastStationSeen = millis();
     }
     if (apStopRequested) {
@@ -1347,7 +1377,7 @@ class BleServerCb : public NimBLEServerCallbacks {
     bleAuthed = false;
     bleLink.mtu = 23;
     hcLog("Bluetooth : déconnecté");
-    NimBLEDevice::startAdvertising();
+    if (bleOn) NimBLEDevice::startAdvertising();
   }
   void onMTUChange(uint16_t mtu, ble_gap_conn_desc *) override { bleLink.mtu = mtu; }
 };
@@ -1360,23 +1390,51 @@ class BleRxCb : public NimBLECharacteristicCallbacks {
   }
 };
 
+static BleServerCb bleServerCb;
+static BleRxCb bleRxCb;
+static uint32_t bleSeen = 0;            // dernier téléphone connecté, ou allumage
+static volatile bool bleReady = false;  // premier allumage fait (dans setup)
+
 static void bleBegin() {
-  bleLink.begin();
+  if (!bleLink.rx) bleLink.begin();
   String name = "Hairclip-" + deviceId.substring(deviceId.length() - 4);
   NimBLEDevice::init(name.c_str());
   NimBLEDevice::setMTU(247);
   NimBLEServer *server = NimBLEDevice::createServer();
-  server->setCallbacks(new BleServerCb());
+  server->setCallbacks(&bleServerCb, false);
   NimBLEService *svc = server->createService(BLE_SERVICE);
   NimBLECharacteristic *rx = svc->createCharacteristic(BLE_RX, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
-  rx->setCallbacks(new BleRxCb());
+  rx->setCallbacks(&bleRxCb);
   bleLink.tx = svc->createCharacteristic(BLE_TX, NIMBLE_PROPERTY::NOTIFY);
   svc->start();
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
   adv->addServiceUUID(BLE_SERVICE);
   adv->setScanResponse(true);
+  bleSeen = millis();
+  bleOn = true;
   adv->start();
   hcLog("Bluetooth : visible sous le nom " + name);
+}
+
+static void bleStop() {
+  bleOn = false;
+  NimBLEDevice::deinit(true);  // radio comprise ; le serveur et ses services sont recréés au rallumage
+  bleLink.tx = nullptr;
+  hcLog("Bluetooth : coupé (mode éco), à rallumer dans le menu");
+}
+
+// Mode éco : le Bluetooth se coupe seul, et revient par le menu ou en quittant le mode éco.
+static void bleTick() {
+  if (!bleReady) return;
+  uint32_t now = millis();
+  if (bleLink.connected) bleSeen = now;
+  if (bleWakeRequested) {
+    bleWakeRequested = false;
+    if (!bleOn) bleBegin();
+    bleSeen = now;
+  }
+  if (!ecoMode && !bleOn) bleBegin();
+  if (ecoMode && bleOn && !bleLink.connected && now - bleSeen > ECO_BLE_MS && blePrompt == 0) bleStop();
 }
 
 // ---------------------------------------------------------------- USB
@@ -1723,10 +1781,10 @@ static void checkWakeHold() {
 // BOOT ouvre le menu. Dedans : IO14 passe à la ligne suivante, BOOT choisit.
 // Il se ferme seul après 10 s sans appui.
 
-enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_AUTO, M_FLIP, M_BATT, M_DIRECT, M_INFO, M_INTRO, M_GIFT, M_OFF, M_CLOSE, M_COUNT };
+enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_ECO, M_AUTO, M_FLIP, M_BATT, M_DIRECT, M_BLE, M_INFO, M_INTRO, M_GIFT, M_OFF, M_CLOSE, M_COUNT };
 static const char *MENU_LABELS[M_COUNT] = {
-  "Apparence", "Associer un telephone", "Luminosite", "Changement auto", "Retourner l'ecran",
-  "Batterie a l'ecran", "Wi-Fi direct", "Infos", "Presentation", "Mode cadeau", "Eteindre", "Fermer",
+  "Apparence", "Associer un telephone", "Luminosite", "Mode eco", "Changement auto", "Retourner l'ecran",
+  "Batterie a l'ecran", "Wi-Fi direct", "Bluetooth", "Infos", "Presentation", "Mode cadeau", "Eteindre", "Fermer",
 };
 static const int BRIGHT_STEPS[] = {20, 40, 60, 80, 100};
 static const int AUTO_STEPS[] = {0, 5, 10, 30, 60, 300};
@@ -1747,6 +1805,8 @@ static String menuValue(int item) {
   switch (item) {
     case M_SLIDE: return String(currentSlide + 1) + "/" + String(slideCount);
     case M_BRIGHT: return String(settings.brightness) + " %";
+    case M_ECO: return settings.eco ? "oui" : "non";
+    case M_BLE: return bleOn ? "allume" : bleWakeRequested ? "..." : "eteint";
     case M_AUTO: return autoLabel(settings.autoSwitch);
     case M_FLIP: return settings.flip ? "oui" : "non";
     case M_BATT: return settings.batteryShow == 0 ? "jamais" : settings.batteryShow == 1 ? "si faible" : "toujours";
@@ -1772,6 +1832,7 @@ static void saveSettings() {
   if (!ok) return;  // pas encore de scène : le réglage vaut jusqu'au prochain envoi
   doc["brightness"] = settings.brightness;
   doc["flip"] = settings.flip;
+  doc["eco"] = settings.eco;
   doc["autoSwitch"] = settings.autoSwitch;
   static const char *BS[] = {"never", "low", "always"};
   doc["battery"] = BS[settings.batteryShow];
@@ -1857,6 +1918,15 @@ static bool menuSelect() {
       setBrightness(settings.brightness);
       saveSettings();
       break;
+    case M_ECO:
+      settings.eco = !settings.eco;
+      ecoMode = settings.eco;
+      saveSettings();
+      hcLog(settings.eco ? "Mode éco activé" : "Mode éco coupé");
+      break;
+    case M_BLE:
+      bleWakeRequested = true;  // relance aussi les 3 minutes
+      break;
     case M_AUTO:
       settings.autoSwitch = nextStep(AUTO_STEPS, 6, settings.autoSwitch);
       saveSettings();
@@ -1872,10 +1942,12 @@ static bool menuSelect() {
       break;
     case M_PAIR:
       menuOpen = false;
+      bleWakeRequested = true;
       directPage = 2;
       break;
     case M_DIRECT:
       menuOpen = false;
+      bleWakeRequested = true;
       apRequested = true;
       directPage = 0;
       syncRequested = true;
@@ -1999,6 +2071,7 @@ void setup() {
   linkMutex = xSemaphoreCreateMutex();
   xTaskCreatePinnedToCore(usbTask, "usb", 8192, nullptr, 1, nullptr, 0);
   bleBegin();
+  bleReady = true;
   xTaskCreatePinnedToCore(bleTask, "ble", 8192, nullptr, 1, nullptr, 0);
 }
 
@@ -2636,6 +2709,15 @@ static void drawSlideText(const Slide &sl, const String &txt, int x, int y, bool
   spr.drawString(shown, x, y);
 }
 
+// Mode éco : 80 MHz suffisent pour une apparence. Pleine vitesse dès qu'il se passe quelque chose
+// (transition, envoi, téléphone connecté). De 80 à 240 MHz, les radios et l'USB gardent leur horloge.
+static void cpuSpeed(bool full) {
+  uint32_t mhz = full ? 240 : 80;
+  if (getCpuFrequencyMhz() != mhz) setCpuFrequencyMhz(mhz);
+}
+
+static uint32_t ecoDrawnAt = 0;  // dernière image dessinée, 0 pour forcer la suivante
+
 void loop() {
   static int frame = 0;
   static uint32_t frameStarted = 0;
@@ -2647,8 +2729,11 @@ void loop() {
   static int shownPage = -1;
   static bool slideChanged = true;
 
+  cpuSpeed(!ecoMode || transKind || slideChanged || reloadScene || introOpen || menuOpen || downloadPct >= 0 || apActive || bleLink.connected);
+
   int boot = readButton(btnBoot);
   int key = readButton(btnKey);
+  if (boot || key || introOpen || menuOpen || infoOpen || directPage >= 0 || blePrompt == 1) ecoDrawnAt = 0;
   // IO14 maintenu 3 s : éteint, où qu'on soit.
   if (key == 2) powerOff();
 
@@ -2768,8 +2853,10 @@ void loop() {
     spr.setFreeFont(fontFor(sl.textSize));
     textW = spr.textWidth(txt);
     shownText = txt;
+    ecoDrawnAt = 0;
   }
   if (slideChanged) {
+    ecoDrawnAt = 0;
     slideChanged = false;
     // Le sprite contient encore l'image d'avant : c'est le point de départ de la transition.
     transitionBegin(settings.transition);
@@ -2787,19 +2874,33 @@ void loop() {
 
   // Fond : image de l'animation, ou couleur unie.
   uint8_t *frames = framesOf(currentSlide);
-  if (frames && sl.frameCount > 0) {
-    if (sl.frameCount > 1 && now - frameStarted >= sl.delays[frame]) {
-      frame = (frame + 1) % sl.frameCount;
-      frameStarted = now;
+  bool newFrame = false;
+  if (frames && sl.frameCount > 1 && now - frameStarted >= sl.delays[frame]) {
+    // En éco les images sont plus espacées : on repart de l'heure prévue pour garder le bon rythme.
+    uint32_t due = sl.delays[frame];
+    frameStarted = ecoMode && now - frameStarted < due * 2 ? frameStarted + due : now;
+    frame = (frame + 1) % sl.frameCount;
+    newFrame = true;
+  }
+  long left = countdownLeft(sl);
+  bool finale = left <= 10 && left > -CELEBRATE_S;
+  if (ecoMode) {
+    // Rien n'a bougé : on garde l'image à l'écran au lieu de la redessiner.
+    bool textMoves = sl.textShow && txt.length() && (sl.speed > 0 || (sl.effect && sl.effect != 6));
+    bool moving = newFrame || textMoves || sl.frameTheme || finale || transKind || now < indicatorUntil || downloadPct >= 0;
+    if (!moving && ecoDrawnAt && now - ecoDrawnAt < ECO_REFRESH_MS) {
+      delay(10);
+      return;
     }
+    ecoDrawnAt = now ? now : 1;
+  }
+  if (frames && sl.frameCount > 0) {
     memcpy(spr.getPointer(), frames + (size_t)frame * FRAME_BYTES, FRAME_BYTES);
   } else {
     spr.fillSprite(sl.bg);
   }
   if (sl.frameTheme) drawFrameTheme(sl.frameTheme, now);
 
-  long left = countdownLeft(sl);
-  bool finale = left <= 10 && left > -CELEBRATE_S;
   if (finale && left > 0) {
     // 10, 9, 8… en grand, qui palpitent à chaque seconde
     uint32_t ms = (uint32_t)(millis() % 1000);
@@ -2867,5 +2968,7 @@ void loop() {
   }
 
   spr.pushSprite(0, 0);
-  delay(10);
+  uint32_t spent = millis() - now;
+  if (ecoMode && !transKind) delay(spent + 5 < ECO_FRAME_MS ? ECO_FRAME_MS - spent : 5);
+  else delay(10);
 }
