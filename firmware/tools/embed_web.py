@@ -8,6 +8,7 @@ Import("env")  # noqa: F821 (fourni par PlatformIO)
 FILES = [
     ("/", "index.html", "text/html; charset=utf-8"),
     ("/app.js", "app.js", "text/javascript; charset=utf-8"),
+    ("/render.js", "render.js", "text/javascript; charset=utf-8"),
     ("/gif.js", "gif.js", "text/javascript; charset=utf-8"),
     ("/usb.js", "usb.js", "text/javascript; charset=utf-8"),
     ("/ble.js", "ble.js", "text/javascript; charset=utf-8"),

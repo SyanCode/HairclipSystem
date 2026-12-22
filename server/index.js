@@ -62,6 +62,9 @@ async function saveDevice(dev) {
 // ---------- scène ----------
 
 const MAX_SLIDES = 8;
+// Dessins de caractères (emojis…) envoyés avec une scène.
+const MAX_EMOJI = 12;
+const MAX_SCENE_BYTES = 128 * 1024;
 
 function defaultSlide() {
   return {
@@ -95,6 +98,7 @@ function migrateScene(scene) {
   return { ...defaultScene(), ...rest, slides: [{ media, bg: bg || '#000000', text: text || defaultSlide().text }] };
 }
 
+const FX = ['none', 'snow', 'stars', 'confetti', 'hearts', 'bubbles', 'matrix', 'aurora'];
 const FRAMES = ['none', 'neon', 'xmas', 'gold', 'lights', 'pixel', 'hearts', 'film', 'rainbow'];
 const TRANSITIONS = ['none', 'fade', 'push', 'wipe', 'blinds', 'checker', 'iris', 'glitch', 'flash', 'random'];
 const EFFECTS = ['none', 'rainbow', 'blink', 'bounce', 'wave', 'typewriter', 'outline'];
@@ -103,6 +107,18 @@ const clampNum = (v, min, max, def) => {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
 };
 const color = (v, def) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : def);
+
+// { "💖": base64 } : largeur et hauteur sur un octet chacune, puis les pixels en ARGB4444.
+function sanitizeEmoji(input) {
+  const out = {};
+  if (!input || typeof input !== 'object') return out;
+  for (const [key, value] of Object.entries(input).slice(0, MAX_EMOJI)) {
+    if (!key || key.length > 80 || key === '__proto__' || typeof value !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(value)) continue;
+    const buf = Buffer.from(value, 'base64');
+    if (buf.length > 2 && buf[0] && buf[1] && buf.length === 2 + buf[0] * buf[1] * 2) out[key] = value;
+  }
+  return out;
+}
 
 function sanitizeSlide(input, dev) {
   const d = defaultSlide();
@@ -122,6 +138,8 @@ function sanitizeSlide(input, dev) {
     bg: color(s.bg, d.bg),
     kind: ['clock', 'countdown'].includes(s.kind) ? s.kind : 'text',
     frame: FRAMES.includes(s.frame) ? s.frame : 'none',
+    fx: FX.includes(s.fx) ? s.fx : 'none',
+    emoji: sanitizeEmoji(s.emoji),
     clock: { seconds: Boolean(k.seconds), date: Boolean(k.date) },
     countdown: {
       target: Number.isFinite(target) && target > 0 ? Math.round(target) : 0,
@@ -133,7 +151,7 @@ function sanitizeSlide(input, dev) {
       show: t.show !== false,
       content: String(t.content ?? '').slice(0, 200),
       color: color(t.color, d.text.color),
-      size: clampNum(t.size, 1, 3, d.text.size),
+      size: clampNum(t.size, 1, 4, d.text.size),
       speed: clampNum(t.speed, 0, 240, d.text.speed),
       position: ['top', 'center', 'bottom'].includes(t.position) ? t.position : 'center',
       effect: EFFECTS.includes(t.effect) ? t.effect : 'none',
@@ -163,6 +181,7 @@ function sanitizeScene(input, dev) {
     flip: Boolean(s.flip),
     stayOnline: s.stayOnline !== false,
     autoSwitch: clampNum(s.autoSwitch, 0, 3600, d.autoSwitch),
+    autoOff: clampNum(s.autoOff, 0, 1440, 0),
     transition: TRANSITIONS.includes(s.transition) ? s.transition : 'none',
     battery: ['never', 'low', 'always'].includes(s.battery) ? s.battery : 'low',
     // Fuseau au format POSIX (ex. « CET-1CEST,M3.5.0,M10.5.0/3 »), pour l'heure de la barrette.
@@ -234,8 +253,8 @@ function readBody(req, limit) {
   });
 }
 
-async function readJson(req) {
-  const buf = await readBody(req, 64 * 1024);
+async function readJson(req, limit = 64 * 1024) {
+  const buf = await readBody(req, limit);
   try {
     return JSON.parse(buf.toString('utf8') || '{}');
   } catch {
@@ -270,6 +289,7 @@ function publicStatus(dev) {
     batteryPct: dev.batteryPct ?? null,
     rssi: dev.rssi ?? null,
     fw: dev.fw || null,
+    ota: Boolean(dev.ota),
     syncedVersion: dev.syncedVersion ?? null,
     version: dev.version,
     scene: dev.scene,
@@ -278,9 +298,22 @@ function publicStatus(dev) {
   };
 }
 
-function devicePayload(dev) {
+// Mises à jour demandées depuis le site, id -> { v, size, sha256 }. Le serveur ne fait que passer le mot :
+// la barrette prend elle-même le firmware sur GitHub.
+const updates = new Map();
+
+// known : version déjà sur la barrette. Inutile alors de lui renvoyer la scène toutes les 25 s.
+function devicePayload(dev, known) {
   // « now » : la barrette règle son horloge dessus, même sans accès NTP.
-  return { v: dev.version, scene: dev.scene, now: Math.floor(Date.now() / 1000) };
+  const out = { v: dev.version, now: Math.floor(Date.now() / 1000) };
+  if (known !== dev.version) out.scene = dev.scene;
+  // Une mise à jour demandée n'est transmise qu'une fois : si elle échoue, on la redemande sur le site.
+  const update = updates.get(dev.id);
+  if (update) {
+    updates.delete(dev.id);
+    out.update = update;
+  }
+  return out;
 }
 
 function notify(dev) {
@@ -288,7 +321,7 @@ function notify(dev) {
   if (!set) return;
   for (const w of set) {
     clearTimeout(w.timer);
-    send(w.res, 200, devicePayload(dev));
+    send(w.res, 200, devicePayload(dev, w.known));
   }
   waiters.delete(dev.id);
 }
@@ -304,6 +337,7 @@ function noteDeviceSeen(dev, url) {
   const synced = Number(url.searchParams.get('v'));
   if (Number.isFinite(synced)) dev.syncedVersion = synced;
   dev.charging = url.searchParams.get('usb') === '1';
+  dev.ota = url.searchParams.get('ota') === '1';
 }
 
 // Dernière trace de refus par barrette et action (une ligne toutes les 10 min au plus).
@@ -379,11 +413,11 @@ async function handleApi(req, res, url) {
   if (action === 'poll' && req.method === 'GET') {
     noteDeviceSeen(dev, url);
     const known = Number(url.searchParams.get('v'));
-    if (known !== dev.version) return send(res, 200, devicePayload(dev));
-    const entry = { res };
+    if (known !== dev.version || updates.has(id)) return send(res, 200, devicePayload(dev, known));
+    const entry = { res, known };
     entry.timer = setTimeout(() => {
       waiters.get(id)?.delete(entry);
-      send(res, 200, devicePayload(dev));
+      send(res, 200, devicePayload(dev, known));
     }, POLL_TIMEOUT_MS);
     if (!waiters.has(id)) waiters.set(id, new Set());
     waiters.get(id).add(entry);
@@ -423,7 +457,7 @@ async function handleApi(req, res, url) {
 
   // La webapp change ce qui est affiché.
   if (action === 'scene' && req.method === 'PUT') {
-    const body = await readJson(req);
+    const body = await readJson(req, MAX_SCENE_BYTES);
     dev.scene = sanitizeScene(body, dev);
     dev.version += 1;
     await collectUnusedAssets(dev);
@@ -436,6 +470,20 @@ async function handleApi(req, res, url) {
   if (action === 'has' && req.method === 'GET') {
     const asked = (url.searchParams.get('hashes') || '').split(',').filter((h) => HASH_RE.test(h));
     return send(res, 200, { have: asked.filter((h) => dev.assets[h]) });
+  }
+
+  // Mise à jour demandée depuis le site : la barrette la reçoit à sa prochaine demande (tout de suite si elle attend).
+  if (action === 'update' && req.method === 'POST') {
+    const body = await readJson(req);
+    const update = { v: String(body.v || ''), size: Number(body.size), sha256: String(body.sha256 || '') };
+    if (!/^\d+\.\d+\.\d+$/.test(update.v) || !Number.isInteger(update.size) || update.size < 1 || !HASH_RE.test(update.sha256)) {
+      throw httpError(400, 'Mise à jour invalide.');
+    }
+    if (!dev.ota) throw httpError(409, 'Cette première mise à jour se fait par câble, depuis la page Installer.');
+    if (Date.now() - (dev.lastSeen || 0) > ONLINE_WINDOW_MS) throw httpError(409, 'La barrette est hors ligne.');
+    updates.set(id, update);
+    notify(dev);
+    return send(res, 200, publicStatus(dev));
   }
 
   if (action === 'status' && req.method === 'GET') {

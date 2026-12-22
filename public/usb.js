@@ -4,6 +4,11 @@
 
 const USB_BLOCK = 16384; // taille des blocs confirmés par la barrette
 
+async function sha256Hex(bytes) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 class HairclipUsb {
   static supported() {
     return Boolean(navigator.serial && navigator.serial.requestPort);
@@ -20,9 +25,10 @@ class HairclipUsb {
     this.onLog = () => {}; // étapes et lignes inattendues, pour le journal du site
   }
 
-  async connect() {
+  // known : port déjà autorisé lors d'une visite précédente (sinon le navigateur demande de choisir).
+  async connect(known) {
     // 0x303a : identifiant USB d'Espressif (ESP32-S3).
-    this.port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    this.port = known || await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
     const info = this.port.getInfo();
     this.onLog(`USB : port choisi (VID 0x${(info.usbVendorId || 0).toString(16)}, PID 0x${(info.usbProductId || 0).toString(16)})`);
     try {
@@ -157,31 +163,46 @@ class HairclipUsb {
         const head = await this.expect('get');
         return this.readBytes(head.size);
       });
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-      const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
-      if (hex === hash) return bytes.buffer;
+      if (await sha256Hex(bytes) === hash) return bytes.buffer;
       if (attempt >= 2) throw new Error('Média abîmé pendant le transfert USB.');
       this.buf = new Uint8Array(0);
       await new Promise((r) => setTimeout(r, 300));
     }
   }
 
-  putAsset(bytes, onProgress) {
+  // Commande simple : une ligne, une réponse du même nom.
+  command(msg, timeout) {
     return this.run(async () => {
-      await this.send({ op: 'asset', size: bytes.length });
+      await this.send(msg);
+      return this.expect(msg.op, timeout);
+    });
+  }
+
+  putAsset(bytes, onProgress) {
+    return this.putBytes({ op: 'asset' }, bytes, onProgress);
+  }
+
+  // Nouveau firmware : la barrette vérifie l'empreinte, répond, puis redémarre.
+  putFirmware(bytes, sha256, onProgress) {
+    return this.putBytes({ op: 'ota', sha256 }, bytes, onProgress);
+  }
+
+  putBytes(msg, bytes, onProgress) {
+    return this.run(async () => {
+      await this.send({ ...msg, size: bytes.length });
       await this.expect('ready');
       let acked = 0;
       for (let sent = 0; sent < bytes.length; sent += USB_BLOCK) {
         await this.writer.write(bytes.subarray(sent, Math.min(bytes.length, sent + USB_BLOCK)));
         // Attend l'accusé de ce bloc : la barrette écrit en flash au fur et à mesure.
         while (acked < Math.min(bytes.length, sent + USB_BLOCK)) {
-          const msg = await this.readMessage(15000);
-          if (msg.ok === false) throw new Error(msg.error);
-          if (msg.op === 'ack') acked = msg.got;
+          const reply = await this.readMessage(15000);
+          if (reply.ok === false) throw new Error(reply.error);
+          if (reply.op === 'ack') acked = reply.got;
         }
         if (onProgress) onProgress(acked / bytes.length);
       }
-      return this.expect('asset', 15000);
+      return this.expect(msg.op, 20000);
     });
   }
 

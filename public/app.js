@@ -2,18 +2,11 @@
 // photos, GIF et vidéos au format de l'écran) et l'envoie au serveur.
 'use strict';
 
-const W = 320;
-const H = 170;
 const MAX_FRAMES = 48;
 const STORE_KEY = 'hairclip.device';
-// Mêmes positions et tailles que le firmware, pour que l'aperçu soit fidèle.
-const TEXT_Y = { top: 30, center: 85, bottom: 140 };
-const FONT_PX = { 1: 24, 2: 35, 3: 47 };
-
 const $ = (id) => document.getElementById(id);
 
-// La police de la barrette ne contient que l'ASCII : on simplifie le texte
-// pareil dans l'aperçu et dans ce qui est envoyé.
+// Avant la 0.17, l'écran ne savait afficher ni accents ni emojis : on simplifie pour ces barrettes.
 function toAscii(text) {
   return String(text)
     .replace(/[œŒ]/g, (c) => (c === 'œ' ? 'oe' : 'OE'))
@@ -47,6 +40,7 @@ function parsePairing(text) {
 }
 
 // Mode direct : la page est servie par la barrette elle-même, sur son propre Wi-Fi.
+const PORTAL = new URLSearchParams(location.search).has('portail'); // ouverte par le portail Wi-Fi du téléphone
 const LOCAL = /^(192\.168\.4\.1|hairclip\.local)$/.test(location.hostname);
 
 let device = null;
@@ -90,6 +84,10 @@ async function usbApi(method, action, body) {
   if (action === 'status') return usb.status();
   if (action.startsWith('asset/') && method === 'GET') return usb.getAsset(action.slice(6));
   if (action === 'scene' && method === 'PUT') return usb.putScene(body);
+  if (action.startsWith('wifi')) {
+    const op = action === 'wifi' && method === 'POST' ? 'wifi-add' : action.replace('/', '-');
+    return usb.command({ ...body, op }, 25000);
+  }
   throw new Error('Non disponible en USB.');
 }
 
@@ -149,16 +147,17 @@ function uploadAsset(bytes, onProgress) {
 const MAX_SLIDES = 8;
 
 // Réglages communs à toutes les apparences.
-const settings = { brightness: 80, flip: false, stayOnline: true, autoSwitch: 0, transition: 'none', battery: 'low' };
+const settings = { brightness: 80, flip: false, stayOnline: true, autoSwitch: 0, autoOff: 0, transition: 'none', battery: 'low' };
 
 function newSlide(text = '') {
   return {
     bg: '#000000',
     kind: 'text', // 'text', 'clock' (heure) ou 'countdown' (décompte)
-    frame: 'none', // cadre : neon, xmas, gold, lights, pixel, hearts, film, rainbow
+    fx: 'none', // fond animé, dessiné par la barrette
+    frame: 'none',
     clock: { seconds: false, date: false },
     countdown: { target: 0, label: '', done: '', seconds: false }, // target : secondes UTC
-    text: { show: true, content: text, color: '#ffffff', size: 2, speed: 60, position: 'center', effect: 'none' },
+    text: { show: true, content: text, color: '#ffffff', size: 2, speed: 70, position: 'center', effect: 'none' },
     // media.source : images d'origine ; media.frames : images prêtes à 320×170.
     media: null, // { kind, name, source: [{canvas, delay}], frames: [canvas], delays: [], hash, dirty, video }
   };
@@ -174,23 +173,21 @@ function framesUsed(exceptIndex = -1) {
   const seen = new Set();
   let total = 0;
   slides.forEach((sl, i) => {
-    if (i === exceptIndex || !sl.media || !sl.media.frames) return;
-    const key = sl.media.dirty || !sl.media.hash ? `local${i}` : sl.media.hash;
-    if (seen.has(key)) return;
-    seen.add(key);
-    total += sl.media.frames.length;
+    const m = sl.media;
+    if (i === exceptIndex || !m || !m.frames || seen.has(m.dirty || !m.hash ? m : m.hash)) return;
+    seen.add(m.dirty || !m.hash ? m : m.hash);
+    total += m.frames.length;
   });
   return total;
 }
 
-// ---------- conversion des médias ----------
+// ---------- versions ----------
 
-function makeCanvas(w, h) {
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  return c;
-}
+const versionNumber = (v) => String(v || '0').split('.').reduce((n, p) => n * 1000 + (parseInt(p, 10) || 0), 0);
+const clipVersion = () => versionNumber(lastStatus && lastStatus.fw);
+const MODERN = versionNumber('0.17.0');
+
+// ---------- conversion des médias ----------
 
 // Garde au plus `max` images, en regroupant les durées.
 function limitFrames(list, max) {
@@ -295,6 +292,7 @@ function currentFit() {
   return document.querySelector('input[name="fit"]:checked').value;
 }
 
+let mediaRev = 0;
 function renderMediaFrames() {
   const media = cur().media;
   if (!media || media.kind === 'remote') return;
@@ -302,7 +300,8 @@ function renderMediaFrames() {
   media.frames = media.source.map((f) => fitFrame(f.canvas, media.fit, cur().bg));
   media.delays = media.source.map((f) => f.delay);
   media.dirty = true;
-  resetPlayback();
+  media.rev = ++mediaRev;
+  player.reset();
 }
 
 // Format HCF1 attendu par la barrette :
@@ -371,369 +370,587 @@ function decodeHcf(buffer) {
 // ---------- aperçu ----------
 
 const canvas = $('preview');
-let ctx = canvas.getContext('2d');
-const screenCtx = ctx;
-let frameIndex = 0;
-let frameTime = 0;
-let textX = W;
-let lastTick = performance.now();
-
-function resetPlayback() {
-  effectSince = performance.now();
-  frameIndex = 0;
-  frameTime = 0;
-  textX = W;
-}
-
-function draw(dt) {
-  const slide = cur();
-  const media = slide.media;
-  ctx.fillStyle = slide.bg;
-  ctx.fillRect(0, 0, W, H);
-
-  const frames = media && media.frames;
-  if (frames && frames.length) {
-    if (frames.length > 1) {
-      frameTime += dt;
-      while (frameTime >= media.delays[frameIndex]) {
-        frameTime -= media.delays[frameIndex];
-        frameIndex = (frameIndex + 1) % frames.length;
-      }
-    }
-    ctx.drawImage(frames[frameIndex % frames.length], 0, 0);
-  }
-  if (slide.frame && slide.frame !== 'none') drawFrameTheme(slide.frame, performance.now());
-  if (drawFinale(slide)) return;
-
-  const t = slide.text;
-  const content = slideText(slide);
-  if (!t.show || !content) return;
-  ctx.font = `bold ${FONT_PX[t.size]}px Helvetica, Arial, sans-serif`;
-  ctx.textBaseline = 'middle';
-  const tw = ctx.measureText(content).width;
-  let x;
-  if (t.speed > 0) {
-    textX -= (t.speed * dt) / 1000;
-    if (textX < -tw) textX = W;
-    x = textX;
-  } else {
-    x = (W - tw) / 2;
-  }
-  drawEffectText(t, content, x, TEXT_Y[t.position], Boolean(frames && frames.length));
-}
-
-
-// ---------- cadres (mêmes dessins que la barrette) ----------
-
-const hsl = (h) => `hsl(${((h % 360) + 360) % 360} 100% 50%)`;
-function perimeterPoint(d, inset) {
-  const w = W - 2 * inset, h = H - 2 * inset, total = 2 * (w + h);
-  d = ((d % total) + total) % total;
-  if (d < w) return [inset + d, inset];
-  d -= w;
-  if (d < h) return [inset + w, inset + d];
-  d -= h;
-  if (d < w) return [inset + w - d, inset + h];
-  d -= w;
-  return [inset, inset + h - d];
-}
-function heartPx(x, y, s, c) {
-  const HEART = ['0110110', '1111111', '1111111', '0111110', '0011100', '0001000'];
-  ctx.fillStyle = c;
-  HEART.forEach((row, r) => [...row].forEach((v, k) => v === '1' && ctx.fillRect(x + k * s, y + r * s, s, s)));
-}
-function roundRect(x, y, w, h, r, color, lw = 1) {
-  ctx.strokeStyle = color;
-  ctx.lineWidth = lw;
-  ctx.beginPath();
-  ctx.roundRect(x + lw / 2, y + lw / 2, w - lw, h - lw, r);
-  ctx.stroke();
-}
-function drawFrameTheme(theme, now) {
-  ctx.save();
-  if (theme === 'neon') {
-    const c = hsl(now / 20);
-    ctx.shadowColor = c;
-    ctx.shadowBlur = 10;
-    roundRect(5, 5, W - 10, H - 10, 12, c, 3);
-    ctx.shadowBlur = 0;
-    roundRect(8, 8, W - 16, H - 16, 10, '#fff', 1);
-  } else if (theme === 'xmas') {
-    const shift = Math.floor(now / 80) % 16;
-    for (let i = -16; i < W + 16; i += 8) {
-      ctx.fillStyle = Math.floor((i + shift) / 8) % 2 ? '#fff' : '#c8141e';
-      ctx.fillRect(i + (shift % 8), 0, 8, 7);
-      ctx.fillRect(W - i - (shift % 8) - 8, H - 7, 8, 7);
-    }
-    for (let j = -16; j < H + 16; j += 8) {
-      ctx.fillStyle = Math.floor((j + shift) / 8) % 2 ? '#c8141e' : '#fff';
-      ctx.fillRect(0, H - j - (shift % 8) - 8, 7, 8);
-      ctx.fillRect(W - 7, j + (shift % 8), 7, 8);
-    }
-    for (const [cx, cy] of [[14, 14], [W - 15, 14], [14, H - 15], [W - 15, H - 15]]) {
-      ctx.fillStyle = '#147832';
-      ctx.beginPath(); ctx.arc(cx - 5, cy, 5, 0, 7); ctx.arc(cx + 5, cy, 5, 0, 7); ctx.fill();
-      ctx.fillStyle = '#dc1428';
-      ctx.beginPath(); ctx.arc(cx, cy - 3, 3, 0, 7); ctx.fill();
-    }
-  } else if (theme === 'gold') {
-    roundRect(3, 3, W - 6, H - 6, 0, '#d4a74a', 3);
-    roundRect(9, 9, W - 18, H - 18, 0, '#ffe296', 1);
-    for (const [cx, cy] of [[6, 6], [W - 7, 6], [6, H - 7], [W - 7, H - 7]]) {
-      ctx.fillStyle = '#ffe296';
-      ctx.beginPath(); ctx.moveTo(cx - 7, cy); ctx.lineTo(cx, cy - 7); ctx.lineTo(cx + 7, cy); ctx.lineTo(cx, cy + 7); ctx.fill();
-      ctx.fillStyle = '#d4a74a';
-      ctx.beginPath(); ctx.arc(cx, cy, 2, 0, 7); ctx.fill();
-    }
-    const [x, y] = perimeterPoint(now / 4, 4);
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill();
-  } else if (theme === 'lights') {
-    const BULBS = ['#ff0000', '#ffff00', '#00ff00', '#0080ff', '#ff00ff'];
-    roundRect(6, 6, W - 12, H - 12, 6, '#284628', 1);
-    const total = 2 * (W - 12 + H - 12), n = 30, step = Math.floor(now / 300) % 3;
-    for (let i = 0; i < n; i++) {
-      const [x, y] = perimeterPoint((i * total) / n, 6);
-      const on = i % 3 === step;
-      ctx.fillStyle = BULBS[i % 5];
-      if (on) { ctx.globalAlpha = 0.3; ctx.beginPath(); ctx.arc(x, y, 6, 0, 7); ctx.fill(); }
-      ctx.globalAlpha = on ? 1 : 0.35;
-      ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-  } else if (theme === 'pixel') {
-    const a = '#3cc8ff', b = '#1e50c8';
-    for (let x = 0; x < W; x += 6) { ctx.fillStyle = (x / 6) % 2 ? a : b; ctx.fillRect(x, 0, 6, 6); ctx.fillRect(x, H - 6, 6, 6); }
-    for (let y = 0; y < H; y += 6) { ctx.fillStyle = (y / 6) % 2 ? b : a; ctx.fillRect(0, y, 6, 6); ctx.fillRect(W - 6, y, 6, 6); }
-    ctx.fillStyle = a;
-    for (let k = 0; k < 3; k++) {
-      const w = 6 * (3 - k);
-      ctx.fillRect(6, 6 + k * 6, w, 6); ctx.fillRect(W - 6 - w, 6 + k * 6, w, 6);
-      ctx.fillRect(6, H - 12 - k * 6, w, 6); ctx.fillRect(W - 6 - w, H - 12 - k * 6, w, 6);
-    }
-  } else if (theme === 'hearts') {
-    const pink = '#ff6e96';
-    roundRect(4, 4, W - 8, H - 8, 12, pink, 2);
-    const s = Math.floor(now / 400) % 2 ? 3 : 2;
-    heartPx(4, 4, s, pink); heartPx(W - 4 - s * 7, 4, s, pink);
-    heartPx(4, H - 4 - s * 6, s, pink); heartPx(W - 4 - s * 7, H - 4 - s * 6, s, pink);
-  } else if (theme === 'film') {
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, W, 16); ctx.fillRect(0, H - 16, W, 16);
-    const off = Math.floor(now / 30) % 24;
-    ctx.fillStyle = '#e6e1d2';
-    for (let x = -24; x < W + 24; x += 24) {
-      ctx.beginPath(); ctx.roundRect(x + off, 4, 12, 8, 2); ctx.roundRect(x + off, H - 12, 12, 8, 2); ctx.fill();
-    }
-  } else if (theme === 'rainbow') {
-    const total = 2 * (W + H);
-    for (let d = 0; d < total; d += 4) {
-      const [x, y] = perimeterPoint(d, 0);
-      ctx.fillStyle = hsl((d * 360) / total + now / 6);
-      ctx.fillRect(Math.min(x, W - 5), Math.min(y, H - 5), 5, 5);
-    }
-  }
-  ctx.restore();
-}
-
-// ---------- transitions (aperçu des mêmes effets que la barrette) ----------
-
-const TRANS_MS = 520;
-const TRANSITION_LIST = ['fade', 'push', 'wipe', 'blinds', 'checker', 'iris', 'glitch', 'flash'];
+const screenCtx = canvas.getContext('2d');
+const player = new Player(canvas);
 const prevCanvas = makeCanvas(W, H);
 const nextCanvas = makeCanvas(W, H);
+const nextCtx = nextCanvas.getContext('2d');
 let trans = null;
+let lastTick = performance.now();
 
 function startTransition() {
   if (settings.transition === 'none') return;
   prevCanvas.getContext('2d').drawImage(canvas, 0, 0, W, H);
-  const kind = settings.transition === 'random' ? TRANSITION_LIST[Math.floor(Math.random() * 8)] : settings.transition;
-  trans = { at: performance.now(), kind };
+  trans = {
+    at: performance.now(),
+    kind: settings.transition === 'random' ? TRANSITION_LIST[Math.floor(Math.random() * 8)] : settings.transition,
+  };
 }
 
-function applyTransition(p) {
-  const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
-  const g = screenCtx;
-  g.save();
-  g.drawImage(prevCanvas, 0, 0);
-  switch (trans.kind) {
-    case 'fade':
-      g.globalAlpha = e;
-      g.drawImage(nextCanvas, 0, 0);
-      break;
-    case 'push': {
-      const off = e * W;
-      g.drawImage(prevCanvas, -off, 0);
-      g.drawImage(nextCanvas, W - off, 0);
-      break;
-    }
-    case 'wipe': {
-      const off = e * W;
-      g.drawImage(nextCanvas, 0, 0, off, H, 0, 0, off, H);
-      g.fillStyle = '#fff';
-      g.fillRect(off - 1, 0, 2, H);
-      break;
-    }
-    case 'blinds': {
-      const band = Math.floor(H / 10) + 1, open = e * band;
-      for (let y = 0; y < H; y += band) g.drawImage(nextCanvas, 0, y, W, open, 0, y, W, open);
-      break;
-    }
-    case 'checker':
-      for (let cy = 0; cy < H; cy += 17)
-        for (let cx = 0; cx < W; cx += 20)
-          if (((cx * 7919 + cy * 104729) % 97) / 97 < e) g.drawImage(nextCanvas, cx, cy, 20, 17, cx, cy, 20, 17);
-      break;
-    case 'iris':
-      g.beginPath();
-      g.arc(W / 2, H / 2, Math.max(0, e * 185), 0, Math.PI * 2);
-      g.clip();
-      g.drawImage(nextCanvas, 0, 0);
-      break;
-    case 'glitch': {
-      let seed = Math.floor(p * 12) * 2654435761 >>> 0;
-      for (let y = 0; y < H; y += 6) {
-        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
-        const useOld = ((seed >>> 16) % 100) > p * 100;
-        const dx = (((seed >>> 8) % 41) - 20) * (1 - p) * 2;
-        g.drawImage(useOld ? prevCanvas : nextCanvas, 0, y, W, 6, dx, y, W, 6);
-        if ((seed >>> 4) % 7 === 0 && p < 0.8) {
-          g.globalCompositeOperation = 'difference';
-          g.fillStyle = '#fff';
-          g.fillRect(0, y, W, 6);
-          g.globalCompositeOperation = 'source-over';
-        }
-      }
-      break;
-    }
-    case 'flash':
-      if (p >= 0.5) g.drawImage(nextCanvas, 0, 0);
-      g.fillStyle = `rgba(255,255,255,${p < 0.5 ? p * 2 : (1 - p) * 2})`;
-      g.fillRect(0, 0, W, H);
-      break;
-    default:
-      g.drawImage(nextCanvas, 0, 0);
+function tick(now) {
+  const dt = Math.min(100, Math.max(0, now - lastTick));
+  lastTick = now;
+  if (trans && now - trans.at < TRANS_MS) {
+    // La nouvelle apparence est dessinée à part, puis mélangée à l'image d'avant.
+    player.ctx = nextCtx;
+    player.draw(cur(), dt, now);
+    player.ctx = screenCtx;
+    applyTransition(screenCtx, trans.kind, prevCanvas, nextCanvas, Math.max(0, now - trans.at) / TRANS_MS);
+  } else {
+    trans = null;
+    player.draw(cur(), dt, now);
   }
-  g.restore();
+  requestAnimationFrame(tick);
 }
 
-// ---------- heure, décompte et effets (mêmes règles que la barrette) ----------
+// ---------- formulaire ----------
 
-// Décalage de l'horloge de l'aperçu, pour « Voir le passage à zéro » (la barrette n'est pas concernée).
-let previewShift = 0;
-const nowSec = () => Date.now() / 1000 + previewShift;
-const CELEBRATE_S = 60;
+function setMsg(text, isError = false) {
+  $('sendMsg').textContent = text;
+  $('sendMsg').classList.toggle('error', isError);
+}
 
-const hash32 = (x) => {
-  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
-  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
-  return (x ^ (x >>> 16)) >>> 0;
-};
+function setRadio(name, value) {
+  document.querySelectorAll(`input[name="${name}"]`).forEach((el) => { el.checked = el.value === String(value); });
+}
 
-// Feux d'artifice : mêmes gerbes que la barrette.
-function drawFireworks(ms) {
-  const PERIOD = 420, LIFE = 1600;
-  for (let k = Math.max(0, Math.floor((ms - LIFE) / PERIOD)); k <= Math.floor(ms / PERIOD); k++) {
-    const age = ms - k * PERIOD;
-    if (age < 0 || age > LIFE) continue;
-    const h = hash32(k + 1);
-    const cx = 40 + (h % (W - 80)), cy = 30 + ((h >>> 8) % 70), hue = (h >>> 16) % 360;
-    const a = age / LIFE;
-    ctx.globalAlpha = 1 - a;
-    for (let i = 0; i < 36; i++) {
-      const ang = (i * 6.2832) / 36 + (h % 7) * 0.1;
-      const v = 65 + (hash32(h + i) % 40);
-      ctx.fillStyle = `hsl(${hue + i * 3} 100% 55%)`;
-      const sz = a < 0.5 ? 3 : 2;
-      ctx.fillRect(cx + Math.cos(ang) * v * a, cy + Math.sin(ang) * v * a + 45 * a * a, sz, sz);
+const COLORS = [['#ffffff', 'Blanc'], ['#000000', 'Noir'], ['#e5192a', 'Rouge'], ['#ff7a1a', 'Orange'], ['#ffd84a', 'Jaune'],
+  ['#1faa59', 'Vert'], ['#1e6bff', 'Bleu'], ['#8b3dff', 'Violet'], ['#ff5c9a', 'Rose']];
+
+// Pastilles de couleur, plus une pour choisir la sienne.
+function buildColors(id, get, set) {
+  const box = $(id);
+  const custom = Object.assign(document.createElement('input'), { type: 'color', ariaLabel: 'Autre couleur', title: 'Autre couleur' });
+  const buttons = COLORS.map(([value, name]) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'swatch', ariaLabel: name, title: name });
+    b.style.background = value;
+    b.addEventListener('click', () => { set(value); refresh(); });
+    box.append(b);
+    return [b, value];
+  });
+  custom.addEventListener('input', () => { set(custom.value); refresh(); });
+  box.append(custom);
+  function refresh() {
+    let found = false;
+    for (const [b, value] of buttons) {
+      const on = value === get();
+      found = found || on;
+      b.setAttribute('aria-pressed', String(on));
     }
-    ctx.globalAlpha = 1;
+    custom.value = get();
+    custom.classList.toggle('on', !found);
+  }
+  return refresh;
+}
+
+function buildChips(id, name, label, options, set) {
+  const box = $(id);
+  box.setAttribute('role', 'radiogroup');
+  box.setAttribute('aria-label', label);
+  for (const [value, text] of options) {
+    const l = document.createElement('label');
+    const input = Object.assign(document.createElement('input'), { type: 'radio', name, value });
+    input.addEventListener('change', () => set(value));
+    l.append(input, Object.assign(document.createElement('span'), { textContent: text }));
+    box.append(l);
   }
 }
 
-// Les 10 dernières secondes en grand, puis la fête. Renvoie true si l'écran a été pris en charge.
-function drawFinale(slide) {
-  if (slide.kind !== 'countdown' || !slide.countdown.target) return false;
-  const t = nowSec();
-  const left = Math.ceil(slide.countdown.target - t);
-  if (left > 10 || left <= -CELEBRATE_S) return false;
-  const ms = Math.floor((t * 1000) % 1000);
-  if (left > 0) {
-    ctx.font = 'bold 64px Helvetica, Arial, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const dy = ms < 150 ? -6 : 0;
-    ctx.fillStyle = '#000';
-    ctx.fillText(String(left), W / 2 + 3, H / 2 + 3 + dy);
-    ctx.fillStyle = ms < 120 ? '#fff' : hsl(left * 36);
-    ctx.fillText(String(left), W / 2, H / 2 + dy);
-    ctx.textAlign = 'left';
-    if (ms < 120) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.strokeRect(4.5, 4.5, W - 9, H - 9); }
-    return true;
+const EFFECTS = [['none', 'Aucun'], ['rainbow', 'Arc-en-ciel'], ['wave', 'Vague'], ['bounce', 'Rebond'], ['blink', 'Clignote'], ['typewriter', 'Machine à écrire'], ['outline', 'Contour']];
+const FXS = [['none', 'Aucune'], ['snow', 'Neige'], ['stars', 'Étoiles'], ['confetti', 'Confettis'], ['hearts', 'Cœurs'], ['bubbles', 'Bulles'], ['matrix', 'Matrix'], ['aurora', 'Aurore']];
+const FRAMES = [['none', 'Aucun'], ['neon', 'Néon'], ['rainbow', 'Arc-en-ciel'], ['gold', 'Doré'], ['hearts', 'Cœurs'], ['lights', 'Guirlande'], ['xmas', 'Noël'], ['pixel', 'Pixels'], ['film', 'Pellicule']];
+
+let refreshTextColor = () => {};
+let refreshBackColor = () => {};
+
+function fillForm() {
+  const sl = cur();
+  const t = sl.text;
+  setRadio('kind', sl.kind === 'text' && !t.show ? 'none' : sl.kind);
+  $('textContent').value = t.content;
+  $('clockSeconds').checked = sl.clock.seconds;
+  $('clockDate').checked = sl.clock.date;
+  $('cdTarget').value = toLocalInput(sl.countdown.target);
+  $('cdLabel').value = sl.countdown.label;
+  $('cdDone').value = sl.countdown.done;
+  $('cdSeconds').checked = sl.countdown.seconds;
+  setRadio('size', t.size);
+  // La vitesse la plus proche parmi celles proposées (« Fixe » seulement si elle l'est vraiment).
+  setRadio('speed', t.speed === 0 ? 0 : [40, 70, 130].reduce((a, b) => (Math.abs(b - t.speed) < Math.abs(a - t.speed) ? b : a)));
+  setRadio('effect', t.effect);
+  setRadio('pos', t.position);
+  setRadio('fx', sl.fx);
+  setRadio('frame', sl.frame);
+  setRadio('fit', (sl.media && sl.media.fit) || 'cover');
+  $('brightness').value = settings.brightness;
+  $('brightnessOut').textContent = `${settings.brightness} %`;
+  $('transition').value = settings.transition;
+  $('batteryShow').value = settings.battery;
+  $('flip').checked = settings.flip;
+  $('saver').checked = !settings.stayOnline;
+  for (const key of ['autoSwitch', 'autoOff']) {
+    // Une valeur choisie ailleurs reste visible, même absente de la liste.
+    const v = String(settings[key]);
+    if (![...$(key).options].some((o) => o.value === v)) $(key).add(new Option(key === 'autoOff' ? `Après ${v} min` : `Toutes les ${v} s`, v));
+    $(key).value = v;
   }
-  drawFireworks((t - slide.countdown.target) * 1000);
-  const msg = toAscii(slide.countdown.done) || toAscii(slide.countdown.label);
-  ctx.font = `bold ${FONT_PX[msg.length > 14 ? 1 : 2]}px Helvetica, Arial, sans-serif`;
-  ctx.textBaseline = 'middle';
-  const mw = ctx.measureText(msg).width;
-  const effect = Math.floor(performance.now() / 3000) % 2 ? 'rainbow' : 'wave';
-  drawEffectText({ ...slide.text, effect }, msg, Math.max(6, (W - mw) / 2), H / 2, true);
-  return true;
+  refreshTextColor();
+  refreshBackColor();
+  updateKind();
+  updateMediaUi();
 }
 
-const DAYS_FR = ['dim', 'lun', 'mar', 'mer', 'jeu', 'ven', 'sam'];
-const MONTHS_FR = ['jan', 'fev', 'mars', 'avr', 'mai', 'juin', 'juil', 'aout', 'sept', 'oct', 'nov', 'dec'];
-const pad2 = (n) => String(n).padStart(2, '0');
-
-function slideText(slide) {
-  if (slide.kind === 'clock') {
-    const d = new Date();
-    let out = `${pad2(d.getHours())}:${pad2(d.getMinutes())}${slide.clock.seconds ? `:${pad2(d.getSeconds())}` : ''}`;
-    if (slide.clock.date) out += `  ${DAYS_FR[d.getDay()]} ${d.getDate()} ${MONTHS_FR[d.getMonth()]}`;
-    return out;
-  }
-  if (slide.kind === 'countdown') {
-    const c = slide.countdown;
-    const label = toAscii(c.label);
-    const left = Math.floor(c.target - nowSec());
-    if (!c.target || left <= 0) return toAscii(c.done) || label;
-    const d = Math.floor(left / 86400), h = Math.floor(left / 3600) % 24, m = Math.floor(left / 60) % 60, sec = left % 60;
-    const v = d > 0 ? `${d}j ${pad2(h)}h ${pad2(m)}m${c.seconds ? ` ${pad2(sec)}s` : ''}` : `${pad2(h)}:${pad2(m)}:${pad2(sec)}`;
-    return label ? `${label} ${v}` : v;
-  }
-  return toAscii(slide.text.content);
+function updateKind() {
+  const sl = cur();
+  const shown = sl.kind !== 'text' || sl.text.show;
+  $('textContent').hidden = sl.kind !== 'text' || !shown;
+  $('clockRow').hidden = sl.kind !== 'clock';
+  $('cdRow').hidden = sl.kind !== 'countdown';
+  $('styleRow').hidden = !shown;
 }
 
-let effectSince = performance.now();
-function drawEffectText(t, txt, x, y, shadow) {
-  const now = performance.now();
-  let shown = txt;
-  if (t.effect === 'blink' && Math.floor(now / 450) % 2) return;
-  if (t.effect === 'bounce') y -= Math.abs(Math.sin(now / 220)) * 14;
-  if (t.effect === 'typewriter') shown = txt.slice(0, Math.floor((now - effectSince) / 110) % (txt.length + 20));
-  if (t.effect === 'rainbow' || t.effect === 'wave') {
-    let cx = x;
-    [...shown].forEach((ch, i) => {
-      const cy = y + (t.effect === 'wave' ? Math.sin(now / 180 + i * 0.55) * 9 : 0);
-      if (shadow) {
-        ctx.fillStyle = '#000';
-        ctx.fillText(ch, cx + 2, cy + 2);
-      }
-      ctx.fillStyle = t.effect === 'rainbow' ? `hsl(${(i * 24 + now / 8) % 360} 100% 50%)` : t.color;
-      ctx.fillText(ch, cx, cy);
-      cx += ctx.measureText(ch).width;
-    });
+function updateMediaUi() {
+  const m = cur().media;
+  $('clearMedia').hidden = !m;
+  $('fileLabel').textContent = m ? 'Changer de fichier' : 'Photo, GIF ou vidéo';
+  $('fitRow').hidden = !m || m.kind === 'remote';
+  $('videoRow').hidden = !m || m.kind !== 'video';
+  if (m && m.kind === 'video') {
+    $('vStart').max = Math.max(0, m.video.duration - 1).toFixed(1);
+    $('vStart').value = m.start;
+    $('vLen').value = m.length;
+    $('vStartOut').textContent = `${Number(m.start).toFixed(1)} s`;
+    $('vLenOut').textContent = `${m.length} s`;
+  }
+  const used = framesUsed();
+  const n = m && m.frames ? m.frames.length : 0;
+  $('mediaInfo').textContent = [
+    m ? { image: 'Photo', gif: 'GIF', video: 'Vidéo', remote: 'Déjà sur la barrette' }[m.kind] + (n > 1 ? `, ${n} images` : '') : '',
+    used > MAX_FRAMES / 2 ? `mémoire de la barrette : ${used}/${MAX_FRAMES} images` : '',
+  ].filter(Boolean).join(' · ');
+}
+
+// Vignettes : une par apparence, telles qu'à l'écran, puis « + ».
+let thumbs = [];
+function renderSlides() {
+  const bar = $('slideTabs');
+  bar.textContent = '';
+  thumbs = slides.map((_, i) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'thumb', ariaLabel: `Apparence ${i + 1}` });
+    b.setAttribute('aria-pressed', String(i === current));
+    const c = makeCanvas(W, H);
+    b.append(c);
+    b.addEventListener('click', () => selectSlide(i));
+    bar.append(b);
+    return new Player(c);
+  });
+  if (slides.length < MAX_SLIDES) {
+    const add = Object.assign(document.createElement('button'), { type: 'button', id: 'addSlide', className: 'thumb add', textContent: '+', ariaLabel: 'Ajouter une apparence' });
+    add.addEventListener('click', openAdder);
+    bar.append(add);
+  }
+  $('moveLeft').hidden = $('moveRight').hidden = $('removeSlide').hidden = slides.length < 2;
+  $('moveLeft').disabled = current === 0;
+  $('moveRight').disabled = current === slides.length - 1;
+  $('duplicate').hidden = slides.length >= MAX_SLIDES;
+  drawThumbs();
+}
+function drawThumbs() {
+  thumbs.forEach((p, i) => slides[i] && p.draw(slides[i], 0, 1200, true));
+}
+
+function selectSlide(i) {
+  if (i !== current) startTransition();
+  current = clamp(i, 0, slides.length - 1);
+  player.reset();
+  renderSlides();
+  fillForm();
+  $('slideTabs').children[current]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function showPanel(name) {
+  for (const p of ['text', 'back', 'clip']) {
+    $(`panel-${p}`).hidden = p !== name;
+    $(`tab-${p}`).setAttribute('aria-selected', String(p === name));
+    $(`tab-${p}`).tabIndex = p === name ? 0 : -1;
+  }
+}
+
+function setKind(sl, kind) {
+  sl.text.show = kind !== 'none';
+  sl.kind = kind === 'none' ? 'text' : kind;
+  // L'heure et le décompte se lisent mieux fixes et en grand.
+  if (kind === 'clock') Object.assign(sl.text, { speed: 0, size: 4 });
+  if (kind === 'countdown') {
+    Object.assign(sl.text, { speed: 0, size: 3 });
+    if (!sl.countdown.target) Object.assign(sl.countdown, { target: nextDate(11, 25), label: 'Noël dans', done: 'Joyeux Noël !' });
+  }
+}
+
+async function loadMedia(file) {
+  const slide = cur();
+  const max = MAX_FRAMES - framesUsed(current);
+  if (max < 1) {
+    setMsg('Plus de place : retire une animation d’une autre apparence.', true);
     return;
   }
-  if (t.effect === 'outline') {
-    ctx.fillStyle = t.color === '#000000' ? '#fff' : '#000';
-    for (const dx of [-2, 0, 2]) for (const dy of [-2, 0, 2]) if (dx || dy) ctx.fillText(shown, x + dx, y + dy);
-  } else if (shadow) {
-    ctx.fillStyle = '#000';
-    ctx.fillText(shown, x + 2, y + 2);
+  setMsg('Lecture du fichier…');
+  try {
+    let media;
+    if (file.type === 'image/gif') {
+      media = { kind: 'gif', name: file.name, source: await loadGif(file, max) };
+    } else if (file.type.startsWith('image/')) {
+      media = { kind: 'image', name: file.name, source: await loadImage(file) };
+    } else if (file.type.startsWith('video/')) {
+      const video = await openVideo(file);
+      media = { kind: 'video', name: file.name, video, start: 0, length: clamp(Math.floor(video.duration * 2) / 2 || 1, 1, 3), source: [] };
+      await reextractVideo(slide, media);
+    } else {
+      throw new Error('Ce n’est ni une photo, ni un GIF, ni une vidéo.');
+    }
+    slide.media = media;
+    if (slide === cur()) renderMediaFrames();
+    // Une photo se suffit : le texte d'exemple ne la recouvre pas.
+    if (slide.kind === 'text' && ['', 'ask me about my hair clip'].includes(slide.text.content)) slide.text.show = false;
+    setMsg('');
+  } catch (err) {
+    setMsg(err.message && !/decode|source/i.test(err.message) ? err.message : 'Ce fichier ne s’ouvre pas dans ce navigateur. Essaie en JPG, PNG, GIF ou MP4.', true);
   }
-  ctx.fillStyle = t.color;
-  ctx.fillText(shown, x, y);
+  fillForm();
+}
+
+async function reextractVideo(slide, m = slide.media) {
+  const max = Math.max(1, MAX_FRAMES - framesUsed(slides.indexOf(slide)));
+  m.source = await extractVideo(m.video, m.start, Math.min(m.length, Math.max(0.5, m.video.duration - m.start)), max);
+}
+
+function bindForm() {
+  const on = (id, event, fn) => $(id).addEventListener(event, fn);
+  const radios = (name, fn) => document.querySelectorAll(`input[name="${name}"]`).forEach((el) => el.addEventListener('change', () => fn(el.value)));
+
+  ['text', 'back', 'clip'].forEach((p, i, all) => {
+    on(`tab-${p}`, 'click', () => showPanel(p));
+    on(`tab-${p}`, 'keydown', (e) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!step) return;
+      const next = all[(i + step + all.length) % all.length];
+      showPanel(next);
+      $(`tab-${next}`).focus();
+    });
+  });
+
+  radios('kind', (v) => { setKind(cur(), v); player.reset(); fillForm(); });
+  on('textContent', 'input', (e) => { cur().text.content = e.target.value; });
+  on('clockSeconds', 'change', (e) => {
+    cur().clock.seconds = e.target.checked;
+    if (e.target.checked && cur().text.size === 4) { cur().text.size = 3; fillForm(); }
+  });
+  on('clockDate', 'change', (e) => { cur().clock.date = e.target.checked; });
+  on('cdTarget', 'input', (e) => { cur().countdown.target = fromLocalInput(e.target.value); });
+  on('cdLabel', 'input', (e) => { cur().countdown.label = e.target.value; });
+  on('cdDone', 'input', (e) => { cur().countdown.done = e.target.value; });
+  on('cdSeconds', 'change', (e) => { cur().countdown.seconds = e.target.checked; });
+  let shiftTimer = null;
+  on('cdPreview', 'click', () => {
+    // L'aperçu fait comme s'il restait 12 s, joue la fin et la fête, puis revient à l'heure réelle.
+    if (!cur().countdown.target) return;
+    previewShift = cur().countdown.target - Date.now() / 1000 - 12;
+    clearTimeout(shiftTimer);
+    shiftTimer = setTimeout(() => (previewShift = 0), 30000);
+  });
+
+  refreshTextColor = buildColors('textColors', () => cur().text.color, (v) => { cur().text.color = v; });
+  refreshBackColor = buildColors('backColors', () => cur().bg, (v) => {
+    cur().bg = v;
+    if (cur().media && cur().media.fit === 'contain') renderMediaFrames(); // les bandes autour de l'image
+  });
+  buildChips('effects', 'effect', 'Effet du texte', EFFECTS, (v) => { cur().text.effect = v; player.reset(); });
+  buildChips('fxs', 'fx', 'Fond animé', FXS, (v) => { cur().fx = v; });
+  buildChips('frames', 'frame', 'Cadre', FRAMES, (v) => { cur().frame = v; });
+  radios('size', (v) => { cur().text.size = Number(v); });
+  radios('speed', (v) => { cur().text.speed = Number(v); player.reset(); });
+  radios('pos', (v) => { cur().text.position = v; });
+  radios('fit', renderMediaFrames);
+
+  const pick = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (file) await loadMedia(file);
+  };
+  on('file', 'change', pick);
+  on('addFile', 'change', async (e) => {
+    if (!e.target.files[0]) return;
+    $('adder').close();
+    addSlide(newSlide(), 'back');
+    await pick(e);
+  });
+  on('clearMedia', 'click', () => { cur().media = null; player.reset(); updateMediaUi(); });
+  // Un fichier déposé sur la page, depuis un ordinateur.
+  document.addEventListener('dragover', (e) => e.preventDefault());
+  document.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files[0];
+    if (!file) return;
+    showPanel('back');
+    loadMedia(file);
+  });
+
+  let videoTimer = null;
+  const onVideoRange = () => {
+    const slide = cur();
+    if (!slide.media || slide.media.kind !== 'video') return;
+    slide.media.start = Number($('vStart').value);
+    slide.media.length = Number($('vLen').value);
+    $('vStartOut').textContent = `${slide.media.start.toFixed(1)} s`;
+    $('vLenOut').textContent = `${slide.media.length} s`;
+    clearTimeout(videoTimer);
+    videoTimer = setTimeout(async () => {
+      await reextractVideo(slide).catch((err) => setMsg(err.message, true));
+      if (slide === cur()) {
+        renderMediaFrames();
+        updateMediaUi();
+      }
+    }, 350);
+  };
+  on('vStart', 'input', onVideoRange);
+  on('vLen', 'input', onVideoRange);
+
+  on('brightness', 'input', (e) => {
+    settings.brightness = Number(e.target.value);
+    $('brightnessOut').textContent = `${settings.brightness} %`;
+  });
+  on('autoSwitch', 'change', (e) => { settings.autoSwitch = Number(e.target.value); });
+  on('autoOff', 'change', (e) => { settings.autoOff = Number(e.target.value); });
+  on('batteryShow', 'change', (e) => { settings.battery = e.target.value; });
+  on('flip', 'change', (e) => { settings.flip = e.target.checked; });
+  on('saver', 'change', (e) => { settings.stayOnline = !e.target.checked; });
+  on('transition', 'change', (e) => {
+    settings.transition = e.target.value;
+    startTransition(); // la montre aussitôt, même avec une seule apparence
+    if (slides.length > 1) {
+      current = (current + 1) % slides.length;
+      player.reset();
+      renderSlides();
+      fillForm();
+    }
+  });
+
+  on('moveLeft', 'click', () => moveSlide(-1));
+  on('moveRight', 'click', () => moveSlide(1));
+  on('duplicate', 'click', () => {
+    const { media, ...rest } = cur();
+    slides.splice(current + 1, 0, { ...structuredClone(rest), media });
+    selectSlide(current + 1);
+  });
+  on('removeSlide', 'click', () => {
+    const [gone] = slides.splice(current, 1);
+    const at = current;
+    current = -1;
+    selectSlide(Math.min(at, slides.length - 1));
+    offerUndo('Apparence supprimée.', () => { slides.splice(at, 0, gone); selectSlide(at); });
+  });
+  document.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => {
+    const sl = newSlide();
+    setKind(sl, b.dataset.add);
+    $('adder').close();
+    addSlide(sl, 'text');
+    if (sl.kind === 'text') $('textContent').focus();
+  }));
+  $('adder').addEventListener('click', (e) => { if (e.target === $('adder')) $('adder').close(); });
+
+  on('send', 'click', send);
+  on('forget', 'click', () => {
+    if (!confirm('Oublier cette barrette sur cet appareil ? Il faudra la relier de nouveau.')) return;
+    storage('del');
+    sentState = snapshot(); // rien à retenir
+    location.reload();
+  });
+  on('share', 'click', async () => {
+    const url = `${location.origin}/#pair=${device.id}-${device.token}`;
+    try {
+      if (navigator.share) await navigator.share({ title: 'Ma barrette Hairclip', url });
+      else {
+        await navigator.clipboard.writeText(url);
+        setMsg('Lien copié. Qui l’ouvre peut modifier ta barrette.');
+      }
+    } catch { /* partage annulé */ }
+  });
+  addEventListener('beforeunload', (e) => { if (loaded && snapshot() !== sentState) e.preventDefault(); });
+}
+
+function moveSlide(step) {
+  const [sl] = slides.splice(current, 1);
+  slides.splice(current + step, 0, sl);
+  current += step;
+  renderSlides();
+}
+
+function offerUndo(text, undo) {
+  setMsg(`${text} `);
+  const b = Object.assign(document.createElement('button'), { type: 'button', className: 'link', textContent: 'Annuler' });
+  b.addEventListener('click', () => { undo(); setMsg(''); });
+  $('sendMsg').append(b);
+}
+
+// ---------- ajout et modèles ----------
+
+// Prochaine occurrence d'une date (mois 0-11, jour), à minuit heure locale, en secondes UTC.
+function nextDate(month, day) {
+  const now = new Date();
+  let d = new Date(now.getFullYear(), month, day);
+  if (d <= now) d = new Date(now.getFullYear() + 1, month, day);
+  return Math.round(d.getTime() / 1000);
+}
+
+const nextYear = new Date().getFullYear() + 1;
+const TEMPLATES = [
+  ['Noël approche', { kind: 'countdown', bg: '#9e1620', fx: 'snow', frame: 'xmas', countdown: { target: nextDate(11, 25), label: 'Noël dans', done: 'Joyeux Noël ! 🎄' }, text: { size: 2, speed: 0, effect: 'outline' } }],
+  ['Nouvel an', { kind: 'countdown', bg: '#12101c', fx: 'stars', frame: 'gold', countdown: { target: nextDate(0, 1), label: `${nextYear} dans`, done: `Bonne année ${nextYear} ! 🎉`, seconds: true }, text: { color: '#ffd84a', size: 2, speed: 0 } }],
+  ['Joyeux Noël', { bg: '#0b5d36', fx: 'snow', frame: 'lights', text: { content: 'Joyeux Noël 🎁', color: '#ffd84a', speed: 0, effect: 'wave' } }],
+  ['Anniversaire', { bg: '#22103a', fx: 'confetti', frame: 'rainbow', text: { content: 'Joyeux anniversaire ! 🎂', speed: 70, effect: 'rainbow' } }],
+  ['Cœurs', { bg: '#2a0b16', fx: 'hearts', frame: 'hearts', text: { content: 'love', size: 4, speed: 0 } }],
+  ['Grande heure', { kind: 'clock', text: { size: 4, speed: 0 } }],
+  ['Heure et date', { kind: 'clock', fx: 'aurora', clock: { date: true }, text: { size: 4, speed: 0 } }],
+  ['Mon prénom', { bg: '#ff5c28', frame: 'pixel', text: { content: 'Salut, moi c’est Lou 👋', speed: 70 } }],
+  ['Matrix', { fx: 'matrix', text: { content: 'wake up…', size: 3, speed: 0, effect: 'typewriter' } }],
+  ['Ask me', { fx: 'stars', frame: 'film', text: { content: 'ask me about my hair clip', size: 3, speed: 70 } }],
+];
+
+function templateSlide(part) {
+  const base = newSlide();
+  return {
+    ...base,
+    ...part,
+    clock: { ...base.clock, ...part.clock },
+    countdown: { ...base.countdown, ...part.countdown },
+    text: { ...base.text, ...part.text },
+  };
+}
+
+function openAdder() {
+  const grid = $('tplGrid');
+  if (!grid.childElementCount) {
+    for (const [name, part] of TEMPLATES) {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'tpl' });
+      const c = makeCanvas(W, H);
+      b.append(c, Object.assign(document.createElement('span'), { textContent: name }));
+      new Player(c).draw(templateSlide(part), 0, 1200, true);
+      b.addEventListener('click', () => { $('adder').close(); addSlide(templateSlide(part), 'text'); });
+      grid.append(b);
+    }
+  }
+  $('adder').showModal();
+}
+
+function addSlide(slide, panel) {
+  // Une apparence restée vide, ou le texte d'exemple d'une barrette neuve, est remplacée.
+  const c = cur();
+  const blank = !c.media && c.kind === 'text' && c.fx === 'none' && (!c.text.content || (slides.length === 1 && c.text.content === 'ask me about my hair clip'));
+  if (blank) slides[current] = slide;
+  else slides.push(slide);
+  selectSlide(blank ? current : slides.length - 1);
+  showPanel(panel);
+}
+
+// ---------- envoi ----------
+
+let loaded = false; // l'état de la barrette a été lu
+let sentState = ''; // ce que contient la barrette, pour savoir s'il reste quelque chose à envoyer
+let loadedVersion = null;
+let sending = false;
+
+const snapshot = () => JSON.stringify([settings, slides.map(({ media, ...sl }) => [sl, media ? (media.dirty || !media.hash ? media.rev : media.hash) : null])]);
+
+function updateSendState() {
+  if (sending) return;
+  const dirty = snapshot() !== sentState;
+  $('send').disabled = !loaded || !dirty;
+  $('send').textContent = !loaded ? 'Lecture de la barrette…' : dirty ? 'Envoyer à la barrette' : 'La barrette est à jour';
+  drawThumbs();
+}
+
+function buildScene() {
+  const modern = clipVersion() >= MODERN;
+  const text = modern ? cleanText : toAscii;
+  let bytes = 0;
+  const scene = {
+    ...settings,
+    tz: posixTz(),
+    now: Math.floor(Date.now() / 1000), // l'heure du téléphone, pour une barrette sans internet
+    slides: slides.map((sl) => {
+      const emoji = {};
+      if (modern) {
+        for (const key of slidePictures(sl)) {
+          emoji[key] = pictureData(picture(key, sl.text.size, sl.text.color));
+          bytes += emoji[key].length;
+        }
+      }
+      return {
+        bg: sl.bg, kind: sl.kind, frame: sl.frame, fx: sl.fx, clock: sl.clock, emoji,
+        countdown: { ...sl.countdown, label: text(sl.countdown.label), done: text(sl.countdown.done) },
+        text: { ...sl.text, content: text(sl.text.content) },
+        media: sl.media ? { hash: sl.media.hash } : null,
+      };
+    }),
+  };
+  if (bytes > 100000) throw new Error('Trop d’emojis différents en grande taille : réduis le texte, ou enlèves-en quelques-uns.');
+  return scene;
+}
+
+async function send() {
+  sending = true;
+  $('send').disabled = true;
+  $('send').textContent = 'Envoi…';
+  $('progress').hidden = true;
+  try {
+    if (framesUsed() > MAX_FRAMES) throw new Error(`Trop d’images au total (${framesUsed()}/${MAX_FRAMES}) : raccourcis une vidéo ou retire une animation.`);
+    const media = [...new Set(slides.map((sl) => sl.media).filter((m) => m && (m.dirty || !m.hash)))];
+    for (let i = 0; i < media.length; i++) {
+      const label = media.length > 1 ? ` ${i + 1}/${media.length}` : '';
+      setMsg(`Préparation de l’image${label}…`);
+      await new Promise((r) => setTimeout(r, 30)); // laisse le message s'afficher
+      const bytes = encodeHcf(media[i].frames, media[i].delays);
+      $('progress').hidden = false;
+      setMsg(`Envoi de l’image${label} (${(bytes.length / 1e6).toFixed(1).replace('.', ',')} Mo)…`);
+      const res = await uploadAsset(bytes, showProgress);
+      media[i].hash = res.hash;
+      media[i].dirty = false;
+    }
+    setMsg('Envoi…');
+    const state = snapshot();
+    const status = await api('PUT', 'scene', buildScene());
+    sentState = state;
+    loadedVersion = status.version;
+    showStatus(status);
+    await waitForSync(status.version);
+  } catch (err) {
+    setMsg(err instanceof TypeError ? 'Barrette ou réseau injoignable. Vérifie ta connexion, puis réessaie.' : err.message || 'Échec de l’envoi.', true);
+  } finally {
+    sending = false;
+    $('progress').hidden = true;
+    showProgress(0);
+    updateSendState();
+  }
+}
+
+function showProgress(p) {
+  $('progressBar').style.transform = `scaleX(${p})`;
+}
+
+async function waitForSync(version) {
+  if (!LOCAL && !usb) {
+    for (let i = 0; i < 40; i++) {
+      const st = await api('GET', 'status');
+      showStatus(st);
+      if (st.syncedVersion >= version) break;
+      if (!st.online) return setMsg('Enregistré. La barrette l’affichera dès qu’elle sera connectée.');
+      if (i === 39) return setMsg('Enregistré, mais la barrette tarde à répondre. Vérifie son Wi-Fi.');
+      setMsg('La barrette télécharge…');
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  $('syncNote').hidden = true;
+  setMsg('C’est affiché sur ta barrette.');
 }
 
 // Fuseau du téléphone au format POSIX, pour que la barrette affiche la même heure.
@@ -757,507 +974,6 @@ const toLocalInput = (sec) => {
 };
 const fromLocalInput = (v) => (v ? Math.round(new Date(v).getTime() / 1000) : 0);
 
-function tick(now) {
-  const dt = Math.min(100, now - lastTick);
-  lastTick = now;
-  if (trans && now - trans.at < TRANS_MS) {
-    // La nouvelle apparence est dessinée à part, puis mélangée à l'image d'avant.
-    ctx = nextCanvas.getContext('2d');
-    draw(dt);
-    ctx = screenCtx;
-    applyTransition((now - trans.at) / TRANS_MS);
-  } else {
-    trans = null;
-    draw(dt);
-  }
-  requestAnimationFrame(tick);
-}
-
-// ---------- formulaire ----------
-
-function setMsg(text, isError = false) {
-  const el = $('sendMsg');
-  el.textContent = text;
-  el.classList.toggle('error', isError);
-}
-
-function setRadio(name, value) {
-  const input = document.querySelector(`input[name="${name}"][value="${value}"]`);
-  if (input) input.checked = true;
-}
-
-function fillForm() {
-  const sl = cur();
-  $('bg').value = sl.bg;
-  $('textShow').checked = sl.text.show;
-  $('textContent').value = sl.text.content;
-  $('textColor').value = sl.text.color;
-  setRadio('kind', sl.kind);
-  $('frame').value = sl.frame || 'none';
-  $('transition').value = settings.transition;
-  $('batteryShow').value = settings.battery;
-  $('clockSeconds').checked = sl.clock.seconds;
-  $('clockDate').checked = sl.clock.date;
-  $('cdTarget').value = toLocalInput(sl.countdown.target);
-  $('cdLabel').value = sl.countdown.label;
-  $('cdDone').value = sl.countdown.done;
-  $('cdSeconds').checked = Boolean(sl.countdown.seconds);
-  $('effect').value = sl.text.effect || 'none';
-  updateKindUi();
-  setRadio('size', String(sl.text.size));
-  setRadio('pos', sl.text.position);
-  setRadio('fit', sl.media && sl.media.fit ? sl.media.fit : 'cover');
-  $('speed').value = sl.text.speed;
-  $('brightness').value = settings.brightness;
-  $('flip').checked = settings.flip;
-  $('stayOnline').checked = settings.stayOnline;
-  $('autoSwitch').value = String(settings.autoSwitch);
-  if (![...$('autoSwitch').options].some((o) => o.value === String(settings.autoSwitch))) $('autoSwitch').value = '0';
-  updateOutputs();
-}
-
-function updateKindUi() {
-  const kind = cur().kind;
-  $('clockRow').hidden = kind !== 'clock';
-  $('cdRow').hidden = kind !== 'countdown';
-  $('textContent').hidden = kind !== 'text';
-  $('textContent').nextElementSibling.hidden = kind !== 'text';
-}
-
-function updateOutputs() {
-  $('speedOut').textContent = cur().text.speed === 0 ? 'fixe' : `${cur().text.speed} px/s`;
-  $('brightnessOut').textContent = `${settings.brightness} %`;
-}
-
-function renderTabs() {
-  const bar = $('slideTabs');
-  bar.textContent = '';
-  slides.forEach((_, i) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'slide-tab';
-    b.textContent = String(i + 1);
-    b.setAttribute('role', 'tab');
-    b.setAttribute('aria-selected', String(i === current));
-    b.setAttribute('aria-label', `Apparence ${i + 1}`);
-    b.addEventListener('click', () => selectSlide(i));
-    bar.appendChild(b);
-  });
-  $('addSlide').hidden = slides.length >= MAX_SLIDES;
-  $('removeSlide').hidden = slides.length <= 1;
-}
-
-function selectSlide(i) {
-  if (i !== current) startTransition();
-  current = i;
-  resetPlayback();
-  renderTabs();
-  fillForm();
-  updateMediaUi();
-}
-
-function updateMediaUi() {
-  const media = cur().media;
-  $('clearMedia').hidden = !media;
-  $('fitRow').hidden = !media || media.kind === 'remote';
-  $('videoRow').hidden = !media || media.kind !== 'video';
-  if (media && media.kind === 'video') {
-    $('vStart').max = Math.max(0, media.video.duration - 1).toFixed(1);
-    $('vStart').value = media.start;
-    $('vLen').value = media.length;
-    $('vStartOut').textContent = `${Number(media.start).toFixed(1)} s`;
-    $('vLenOut').textContent = `${media.length} s`;
-  }
-  let info = '';
-  if (media) {
-    const n = media.frames ? media.frames.length : 0;
-    const kb = Math.round((12 + n * (2 + W * H * 2)) / 1024);
-    const label = { image: 'Photo', gif: 'GIF', video: 'Vidéo', remote: 'Média enregistré sur la barrette' }[media.kind];
-    info = `${label}${media.name ? ` · ${media.name}` : ''} · ${n} image${n > 1 ? 's' : ''} · ${kb} Ko`;
-  }
-  $('mediaInfo').textContent = info;
-  const used = framesUsed();
-  $('budget').textContent = slides.length > 1 || used > 1
-    ? `Mémoire de la barrette : ${used}/${MAX_FRAMES} images utilisées par toutes les apparences.`
-    : '';
-}
-
-function bindForm() {
-  const on = (id, event, fn) => $(id).addEventListener(event, fn);
-
-  on('bg', 'input', (e) => { cur().bg = e.target.value; renderMediaFrames(); });
-  on('textShow', 'change', (e) => { cur().text.show = e.target.checked; });
-  on('textContent', 'input', (e) => { cur().text.content = e.target.value; textX = W; });
-  on('textColor', 'input', (e) => { cur().text.color = e.target.value; });
-  on('effect', 'change', (e) => { cur().text.effect = e.target.value; resetPlayback(); });
-  on('frame', 'change', (e) => { cur().frame = e.target.value; });
-  on('batteryShow', 'change', (e) => { settings.battery = e.target.value; });
-  on('transition', 'change', (e) => {
-    settings.transition = e.target.value;
-    if (slides.length > 1) selectSlide((current + 1) % slides.length);
-  });
-  on('tryTransition', 'click', () => {
-    if (slides.length < 2) {
-      setMsg('Ajoute une deuxième apparence pour voir la transition.', true);
-      return;
-    }
-    selectSlide((current + 1) % slides.length);
-  });
-  on('clockSeconds', 'change', (e) => { cur().clock.seconds = e.target.checked; });
-  on('clockDate', 'change', (e) => { cur().clock.date = e.target.checked; });
-  on('cdTarget', 'input', (e) => { cur().countdown.target = fromLocalInput(e.target.value); });
-  on('cdLabel', 'input', (e) => { cur().countdown.label = e.target.value; });
-  on('cdDone', 'input', (e) => { cur().countdown.done = e.target.value; });
-  on('cdSeconds', 'change', (e) => { cur().countdown.seconds = e.target.checked; });
-  on('cdPreview', 'click', () => {
-    // L'aperçu fait comme s'il restait 12 s, joue la fin et la fête, puis revient à l'heure réelle.
-    const target = cur().countdown.target;
-    if (!target) return;
-    previewShift = target - Date.now() / 1000 - 12;
-    clearTimeout(window.cdPreviewTimer);
-    window.cdPreviewTimer = setTimeout(() => (previewShift = 0), 40000);
-    setMsg('Aperçu du passage à zéro (la barrette, elle, suit l’heure réelle).');
-  });
-  document.querySelectorAll('input[name="kind"]').forEach((el) =>
-    el.addEventListener('change', () => {
-      const sl = cur();
-      sl.kind = el.value;
-      // L'heure se lit mieux fixe ; un décompte vide part sur le prochain Noël.
-      if (sl.kind === 'clock') sl.text.speed = 0;
-      if (sl.kind === 'countdown' && !sl.countdown.target) {
-        sl.countdown = { target: nextDate(11, 25), label: sl.countdown.label || 'Noel dans', done: sl.countdown.done || 'Joyeux Noel !' };
-      }
-      textX = W;
-      fillForm();
-    }));
-  on('openTemplates', 'click', openTemplates);
-  on('speed', 'input', (e) => { cur().text.speed = Number(e.target.value); updateOutputs(); });
-  on('brightness', 'input', (e) => { settings.brightness = Number(e.target.value); updateOutputs(); });
-  on('flip', 'change', (e) => { settings.flip = e.target.checked; });
-  on('stayOnline', 'change', (e) => { settings.stayOnline = e.target.checked; });
-  on('autoSwitch', 'change', (e) => { settings.autoSwitch = Number(e.target.value); });
-  on('addSlide', 'click', () => {
-    if (slides.length >= MAX_SLIDES) return;
-    slides.push(newSlide());
-    selectSlide(slides.length - 1);
-    $('textContent').focus();
-  });
-  on('removeSlide', 'click', () => {
-    if (slides.length <= 1) return;
-    slides.splice(current, 1);
-    selectSlide(Math.min(current, slides.length - 1));
-  });
-  document.querySelectorAll('input[name="size"]').forEach((el) =>
-    el.addEventListener('change', () => { cur().text.size = Number(el.value); textX = W; }));
-  document.querySelectorAll('input[name="pos"]').forEach((el) =>
-    el.addEventListener('change', () => { cur().text.position = el.value; }));
-  document.querySelectorAll('input[name="fit"]').forEach((el) =>
-    el.addEventListener('change', renderMediaFrames));
-
-  on('file', 'change', async (e) => {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    const slide = cur();
-    const max = MAX_FRAMES - framesUsed(current);
-    if (max < 1) {
-      setMsg(`Plus de place : les autres apparences utilisent déjà ${MAX_FRAMES} images. Retire une animation.`, true);
-      return;
-    }
-    setMsg('Lecture du fichier…');
-    try {
-      if (file.type === 'image/gif') {
-        slide.media = { kind: 'gif', name: file.name, source: await loadGif(file, max) };
-      } else if (file.type.startsWith('image/')) {
-        slide.media = { kind: 'image', name: file.name, source: await loadImage(file) };
-      } else if (file.type.startsWith('video/')) {
-        const video = await openVideo(file);
-        const length = Math.min(3, Math.max(1, Math.floor(video.duration * 2) / 2 || 1));
-        slide.media = { kind: 'video', name: file.name, video, start: 0, length, source: [] };
-        await reextractVideo(slide);
-      } else {
-        throw new Error('Format non pris en charge.');
-      }
-      renderMediaFrames();
-      const n = slide.media.frames.length;
-      setMsg(max < 48 && n >= max ? `Animation réduite à ${n} images pour tenir avec les autres apparences.` : '');
-    } catch (err) {
-      setMsg(err.message || 'Impossible de lire ce fichier.', true);
-    }
-    updateMediaUi();
-  });
-
-  on('clearMedia', 'click', () => {
-    cur().media = null;
-    resetPlayback();
-    updateMediaUi();
-  });
-
-  let videoTimer = null;
-  const onVideoRange = () => {
-    $('vStartOut').textContent = `${Number($('vStart').value).toFixed(1)} s`;
-    $('vLenOut').textContent = `${$('vLen').value} s`;
-    clearTimeout(videoTimer);
-    const slide = cur();
-    if (!slide.media || slide.media.kind !== 'video') return;
-    slide.media.start = Number($('vStart').value);
-    slide.media.length = Number($('vLen').value);
-    videoTimer = setTimeout(async () => {
-      await reextractVideo(slide);
-      if (slide === cur()) {
-        renderMediaFrames();
-        updateMediaUi();
-      }
-    }, 350);
-  };
-  on('vStart', 'input', onVideoRange);
-  on('vLen', 'input', onVideoRange);
-
-  on('send', 'click', send);
-  on('forget', 'click', () => {
-    if (!confirm('Oublier cette barrette sur ce téléphone ? Il faudra rescanner son QR code.')) return;
-    storage('del');
-    location.reload();
-  });
-}
-
-async function reextractVideo(slide) {
-  const m = slide.media;
-  const index = slides.indexOf(slide);
-  const max = Math.max(1, MAX_FRAMES - framesUsed(index));
-  const len = Math.min(m.length, Math.max(0.5, m.video.duration - m.start));
-  m.source = await extractVideo(m.video, m.start, len, max);
-}
-
-// ---------- modèles ----------
-
-// Prochaine occurrence d'une date (mois 0-11, jour), à minuit heure locale, en secondes UTC.
-function nextDate(month, day) {
-  const now = new Date();
-  let d = new Date(now.getFullYear(), month, day);
-  if (d <= now) d = new Date(now.getFullYear() + 1, month, day);
-  return Math.round(d.getTime() / 1000);
-}
-
-// Fonds animés dessinés ici (8 images) : pas besoin de fichier.
-function animatedBg(bg, drawFrame, n = 8, delay = 130) {
-  const out = [];
-  for (let f = 0; f < n; f++) {
-    const c = makeCanvas(W, H);
-    const g = c.getContext('2d');
-    g.fillStyle = bg;
-    g.fillRect(0, 0, W, H);
-    drawFrame(g, f / n);
-    out.push({ canvas: c, delay });
-  }
-  return out;
-}
-const seeded = (i, k) => ((Math.sin(i * 12.9898 + k * 78.233) * 43758.5453) % 1 + 1) % 1;
-const BACKGROUNDS = {
-  snow: (bg) => animatedBg(bg, (g, p) => {
-    g.fillStyle = '#fff';
-    for (let i = 0; i < 46; i++) {
-      const size = 2 + Math.floor(seeded(i, 1) * 3);
-      const x = (seeded(i, 2) * W + Math.sin((p + seeded(i, 3)) * 6.28) * 6) % W;
-      const y = ((seeded(i, 4) + p) % 1) * (H + 10) - 5;
-      g.fillRect(Math.round(x), Math.round(y), size, size);
-    }
-  }),
-  stars: (bg) => animatedBg(bg, (g, p) => {
-    for (let i = 0; i < 40; i++) {
-      const on = Math.sin((p + seeded(i, 5)) * 6.28) > 0;
-      g.fillStyle = on ? '#ffe9a8' : '#5b5470';
-      const x = Math.round(seeded(i, 6) * W), y = Math.round(seeded(i, 7) * H), r = on ? 2 : 1;
-      g.fillRect(x - r, y, r * 2 + 1, 1);
-      g.fillRect(x, y - r, 1, r * 2 + 1);
-    }
-  }),
-  confetti: (bg) => animatedBg(bg, (g, p) => {
-    const colors = ['#ff5c8a', '#ffd84a', '#4fd1ff', '#7dff8a', '#c38bff'];
-    for (let i = 0; i < 50; i++) {
-      g.fillStyle = colors[i % colors.length];
-      const x = Math.round(seeded(i, 8) * W);
-      const y = Math.round(((seeded(i, 9) + p) % 1) * (H + 8) - 4);
-      g.fillRect(x, y, i % 2 ? 6 : 3, i % 2 ? 3 : 6);
-    }
-  }),
-  hearts: (bg) => animatedBg(bg, (g, p) => {
-    // Cœur en pixels (7×6), agrandi.
-    const HEART = ['0110110', '1111111', '1111111', '0111110', '0011100', '0001000'];
-    for (let i = 0; i < 9; i++) {
-      const s = 3 + (i % 3);
-      const x = Math.round(seeded(i, 10) * (W - 7 * s));
-      const y = Math.round((1 - ((seeded(i, 11) + p) % 1)) * (H + 30) - 24);
-      g.fillStyle = i % 2 ? '#ff4f7b' : '#ff9ab3';
-      HEART.forEach((row, ry) => [...row].forEach((v, rx) => v === '1' && g.fillRect(x + rx * s, y + ry * s, s, s)));
-    }
-  }),
-};
-
-const TEMPLATES = [
-  { name: 'Noël, le décompte', bg: '#9e1620', fx: 'snow', frame: 'xmas', slide: () => ({ kind: 'countdown', countdown: { target: nextDate(11, 25), label: 'Noel dans', done: 'Joyeux Noel !' }, text: { size: 2, speed: 50, effect: 'outline' } }) },
-  { name: 'Joyeux Noël', bg: '#0b5d36', fx: 'snow', frame: 'lights', slide: () => ({ text: { content: 'Joyeux Noel !', color: '#ffd84a', size: 2, speed: 0, effect: 'wave' } }) },
-  { name: 'Nouvel an', bg: '#12101c', fx: 'stars', frame: 'gold', slide: () => {
-    const year = new Date().getFullYear() + 1;
-    return { kind: 'countdown', countdown: { target: nextDate(0, 1), label: `${year} dans`, done: `Bonne annee ${year} !`, seconds: true }, text: { color: '#ffd84a', size: 2, speed: 50 } };
-  } },
-  { name: 'Anniversaire', bg: '#22103a', fx: 'confetti', frame: 'rainbow', slide: () => ({ text: { content: 'Joyeux anniversaire !', size: 2, speed: 70, effect: 'rainbow' } }) },
-  { name: 'Coeurs', bg: '#2a0b16', fx: 'hearts', frame: 'hearts', slide: () => ({ text: { content: 'love', color: '#ffffff', size: 3, speed: 0, effect: 'bounce' } }) },
-  { name: 'L’heure', bg: '#000000', frame: 'neon', slide: () => ({ kind: 'clock', text: { size: 3, speed: 0 } }) },
-  { name: 'Heure et date', bg: '#101820', slide: () => ({ kind: 'clock', clock: { seconds: false, date: true }, text: { size: 1, speed: 0, color: '#9fe0ff' } }) },
-  { name: 'Badge prénom', bg: '#ff5c28', ask: true, frame: 'pixel', slide: (name) => ({ text: { content: `Salut, moi c'est ${name}`, size: 2, speed: 60, effect: 'bounce' } }) },
-  { name: 'Ask me about my hair clip', bg: '#000000', fx: 'stars', frame: 'film', slide: () => ({ text: { content: 'ask me about my hair clip', size: 2, speed: 70, effect: 'typewriter' } }) },
-];
-
-function templateSlide(tpl, name) {
-  const base = newSlide();
-  const part = tpl.slide(name);
-  return {
-    ...base,
-    ...part,
-    bg: tpl.bg,
-    frame: tpl.frame || 'none',
-    clock: { ...base.clock, ...part.clock },
-    countdown: { ...base.countdown, ...part.countdown },
-    text: { ...base.text, ...part.text },
-  };
-}
-
-function openTemplates() {
-  const grid = $('tplGrid');
-  if (!grid.childElementCount) {
-    TEMPLATES.forEach((tpl) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'tpl';
-      const thumb = makeCanvas(W, H);
-      thumb.className = 'tpl-thumb';
-      b.append(thumb, Object.assign(document.createElement('span'), { textContent: tpl.name }));
-      // Vignette : le fond et le texte du modèle, tels que sur l'écran.
-      const g = thumb.getContext('2d');
-      const sl = templateSlide(tpl, 'Lou');
-      const bgFrames = tpl.fx ? BACKGROUNDS[tpl.fx](tpl.bg) : null;
-      g.fillStyle = tpl.bg;
-      g.fillRect(0, 0, W, H);
-      if (bgFrames) g.drawImage(bgFrames[2].canvas, 0, 0);
-      if (sl.frame !== 'none') {
-        ctx = g;
-        drawFrameTheme(sl.frame, 1200);
-        ctx = screenCtx;
-      }
-      g.font = `bold ${FONT_PX[sl.text.size]}px Helvetica, Arial, sans-serif`;
-      g.textBaseline = 'middle';
-      const txt = slideText(sl);
-      g.fillStyle = sl.text.effect === 'rainbow' ? '#ffd84a' : sl.text.color;
-      g.fillText(txt, Math.max(10, (W - g.measureText(txt).width) / 2), TEXT_Y[sl.text.position]);
-      b.addEventListener('click', () => addTemplate(tpl));
-      grid.appendChild(b);
-    });
-  }
-  $('templates').showModal();
-}
-
-function addTemplate(tpl) {
-  let name = '';
-  if (tpl.ask) {
-    name = (prompt('Ton prénom ?') || '').trim();
-    if (!name) return;
-  }
-  const slide = templateSlide(tpl, toAscii(name));
-  // L'apparence vide de départ est remplacée ; sinon le modèle s'ajoute à la suite.
-  const blank = slides.length === 1 && !cur().media && cur().kind === 'text' && ['', 'ask me about my hair clip'].includes(cur().text.content);
-  if (!blank && slides.length >= MAX_SLIDES) {
-    setMsg(`Déjà ${MAX_SLIDES} apparences : supprimes-en une pour ajouter ce modèle.`, true);
-    $('templates').close();
-    return;
-  }
-  if (blank) slides[0] = slide;
-  else slides.push(slide);
-  selectSlide(blank ? 0 : slides.length - 1);
-  if (tpl.fx) {
-    if (MAX_FRAMES - framesUsed(current) >= 8) {
-      slide.media = { kind: 'gif', name: `Fond animé (${tpl.name})`, source: BACKGROUNDS[tpl.fx](tpl.bg) };
-      setRadio('fit', 'cover');
-      renderMediaFrames();
-    } else {
-      setMsg('Fond animé laissé de côté : la mémoire de la barrette est pleine.', true);
-    }
-  }
-  updateMediaUi();
-  $('templates').close();
-  setMsg(`Modèle « ${tpl.name} » ajouté. Appuie sur Envoyer pour le mettre sur la barrette.`);
-}
-
-// ---------- envoi ----------
-
-async function send() {
-  const button = $('send');
-  button.disabled = true;
-  $('progress').hidden = true;
-  try {
-    if (framesUsed() > MAX_FRAMES) throw new Error(`Trop d'images au total (${framesUsed()}/${MAX_FRAMES}). Raccourcis une vidéo ou retire une animation.`);
-    const toUpload = slides.filter((sl) => sl.media && (sl.media.dirty || !sl.media.hash));
-    for (let i = 0; i < toUpload.length; i++) {
-      const media = toUpload[i].media;
-      const label = toUpload.length > 1 ? ` ${i + 1}/${toUpload.length}` : '';
-      setMsg(`Conversion pour l’écran${label}…`);
-      await new Promise((r) => setTimeout(r, 30)); // laisse le message s'afficher
-      const bytes = encodeHcf(media.frames, media.delays);
-      $('progress').hidden = false;
-      setMsg(`Envoi du média${label} (${(bytes.length / 1e6).toFixed(1)} Mo)…`);
-      const res = await uploadAsset(bytes, (p) => { $('progressBar').style.transform = `scaleX(${p})`; });
-      media.hash = res.hash;
-      media.dirty = false;
-    }
-    setMsg('Envoi…');
-    const payload = {
-      ...settings,
-      tz: posixTz(),
-      now: Math.floor(Date.now() / 1000), // l'heure du téléphone, pour une barrette sans internet
-      slides: slides.map((sl) => ({
-        bg: sl.bg,
-        kind: sl.kind,
-        frame: sl.frame,
-        clock: sl.clock,
-        countdown: { ...sl.countdown, label: toAscii(sl.countdown.label), done: toAscii(sl.countdown.done) },
-        text: { ...sl.text, content: toAscii(sl.text.content) },
-        media: sl.media ? { hash: sl.media.hash } : null,
-      })),
-    };
-    const status = await api('PUT', 'scene', payload);
-    showStatus(status);
-    await waitForSync(status.version);
-  } catch (err) {
-    setMsg(err.message || 'Échec de l’envoi.', true);
-  } finally {
-    button.disabled = false;
-    $('progress').hidden = true;
-    $('progressBar').style.transform = 'scaleX(0)';
-  }
-}
-
-async function waitForSync(version) {
-  if (LOCAL || usb) {
-    setMsg('C’est affiché sur la barrette.');
-    return;
-  }
-  for (let i = 0; i < 40; i++) {
-    const st = await api('GET', 'status');
-    showStatus(st);
-    if (st.syncedVersion >= version) {
-      setMsg('C’est affiché sur la barrette.');
-      return;
-    }
-    if (!st.online) {
-      setMsg('Envoyé. La barrette est hors ligne : elle l’affichera dès qu’elle se reconnecte.');
-      return;
-    }
-    setMsg('Envoyé, la barrette télécharge…');
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-  setMsg('Envoyé. La barrette met du temps à répondre, vérifie son Wi-Fi.');
-}
-
 // ---------- Wi-Fi de la barrette (mode direct) ----------
 
 function renderWifi(w) {
@@ -1267,7 +983,7 @@ function renderWifi(w) {
     connecting: `Connexion à ${name}…`,
     failed: `Impossible de se connecter à ${name}. Vérifie le mot de passe, ou que le réseau est à portée.`,
     absent: 'Aucun des réseaux enregistrés n’est à portée.',
-    off: 'Pas de Wi-Fi externe : la barrette marche en direct uniquement.',
+    off: 'Aucun réseau. Avec un Wi-Fi, tu la modifies de partout.',
   }[w.state] || '';
   $('wifiState').textContent = text;
   $('wifiState').classList.toggle('bad', w.state === 'failed');
@@ -1290,7 +1006,7 @@ function renderWifi(w) {
     forget.textContent = 'Oublier';
     forget.addEventListener('click', async () => {
       if (!confirm(`Oublier « ${ssid} » ?`)) return;
-      renderWifi(await api('POST', 'wifi/forget', { ssid }));
+      renderWifi((await api('POST', 'wifi/forget', { ssid })).wifi);
     });
     li.appendChild(forget);
     list.appendChild(li);
@@ -1330,7 +1046,7 @@ async function scanWifi() {
     $('wifiState').textContent = 'Recherche impossible pour l’instant, réessaie dans quelques secondes.';
   } finally {
     button.disabled = false;
-    button.textContent = 'Ajouter ou changer de réseau';
+    button.textContent = 'Ajouter un réseau';
   }
 }
 
@@ -1340,7 +1056,7 @@ async function connectWifi() {
   const button = $('wifiSave');
   button.disabled = true;
   try {
-    renderWifi(await api('POST', 'wifi', { ssid, password: $('wifiPass').value }));
+    renderWifi((await api('POST', 'wifi', { ssid, password: $('wifiPass').value })).wifi);
     $('wifiForm').hidden = true;
     $('wifiManual').value = '';
     $('wifiPass').value = '';
@@ -1369,6 +1085,7 @@ function bindWifi() {
   $('wifiSave').addEventListener('click', connectWifi);
   $('obYes').addEventListener('click', () => {
     $('onboarding').hidden = true;
+    showPanel('clip');
     $('wifiBox').scrollIntoView({ behavior: 'smooth' });
     scanWifi();
   });
@@ -1429,120 +1146,195 @@ function showStatus(st) {
   $('statusDot').classList.toggle('on', st.online);
   $('statusText').textContent = st.ble ? 'en Bluetooth' : st.usb ? 'en USB' : st.local ? 'en direct' : st.online ? 'en ligne' : `hors ligne · ${ago(st.lastSeen)}`;
   showBattery(st);
+  showVersion(st);
+}
+
+// ---------- mise à jour de la barrette ----------
+//
+// Chaque version est déposée par la CI sur la branche « firmware » du dépôt GitHub : la page la lit là,
+// et une barrette connectée en Wi-Fi va elle-même l'y chercher.
+
+const FIRMWARE_URL = 'https://raw.githubusercontent.com/SyanCode/HairclipSystem/firmware';
+let latest = null; // { version, size, sha256 }
+let updating = false;
+
+function showVersion(st) {
+  const old = latest && st.fw && versionNumber(st.fw) < versionNumber(latest.version);
+  $('fwLine').textContent = st.fw ? `Version ${st.fw}${latest ? (old ? `, la ${latest.version} est disponible` : ', à jour') : ''}` : '';
+  if (updating) return;
+  $('updateNote').hidden = !old;
+  if (!old) return;
+  $('updateText').textContent = st.ota
+    ? `Une nouvelle version est prête pour ta barrette (${latest.version}).`
+    : `La version ${latest.version} apporte les accents, les emojis et les mises à jour sans fil. À installer une fois par câble, depuis un ordinateur.`;
+  $('updateBtn').textContent = st.ota ? 'Mettre à jour' : 'Voir comment faire';
+  $('updateBtn').disabled = Boolean(st.ota) && !usb && !st.online;
+}
+
+async function checkLatest() {
+  if (LOCAL) return; // pas d'internet sur le Wi-Fi de la barrette
+  try {
+    const res = await fetch(`${FIRMWARE_URL}/latest.json`, { cache: 'no-cache' });
+    if (res.ok) latest = await res.json();
+    if (lastStatus) showVersion(lastStatus);
+  } catch { /* GitHub injoignable : on n'affiche rien */ }
+}
+
+async function updateClip() {
+  if (!lastStatus.ota) {
+    location.href = '/installer';
+    return;
+  }
+  updating = true;
+  $('updateBtn').disabled = true;
+  const say = (t) => { $('updateText').textContent = t; };
+  try {
+    if (usb) {
+      say('Téléchargement…');
+      const res = await fetch(`${FIRMWARE_URL}/app-${latest.version}.bin`);
+      if (!res.ok) throw new Error('Téléchargement impossible, réessaie plus tard.');
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (await sha256Hex(bytes) !== latest.sha256) throw new Error('Fichier abîmé pendant le téléchargement, réessaie.');
+      await usb.putFirmware(bytes, latest.sha256, (p) => say(`Installation : ${Math.round(p * 100)} %. Laisse la barrette allumée.`));
+      say('Installée ! La barrette redémarre : relie-la de nouveau.');
+    } else {
+      await api('POST', 'update', { v: latest.version, size: latest.size, sha256: latest.sha256 });
+      say('La barrette installe la mise à jour, compte une à deux minutes. Laisse-la allumée.');
+      const until = Date.now() + 5 * 60 * 1000;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 4000));
+        const st = await api('GET', 'status').catch(() => null);
+        if (st) showStatus(st);
+        if (st && st.fw === latest.version) break;
+        const failure = st && (st.log || []).slice(-6).find((l) => l.includes('Échec de la mise à jour'));
+        if (failure) throw new Error(failure.replace(/^[\d:]+ /, ''));
+        if (Date.now() > until) throw new Error('Pas de nouvelles de la barrette. Rien n’est perdu : elle garde l’ancienne version si l’installation échoue.');
+      }
+      say(`Ta barrette est en ${latest.version}.`);
+    }
+    $('updateBtn').hidden = true;
+  } catch (err) {
+    say(err.message);
+    $('updateBtn').textContent = 'Réessayer';
+    $('updateBtn').disabled = false;
+  } finally {
+    updating = false;
+  }
 }
 
 async function refreshStatus() {
+  if (sending || updating) return;
   try {
-    showStatus(await api('GET', 'status'));
-  } catch (err) {
-    if (err.status === 401) {
-      $('statusText').textContent = 'barrette jamais connectée';
-      $('status').hidden = false;
-    }
-  }
+    const st = await api('GET', 'status');
+    // Changée entre-temps, sur la barrette ou depuis un autre téléphone : on suit, sans écraser un travail en cours.
+    const moved = !st.local && !st.usb && loadedVersion !== null && st.version !== loadedVersion;
+    if (moved && loaded && snapshot() === sentState) await loadCurrent(st);
+    else showStatus(st);
+  } catch { /* on réessaiera */ }
 }
 
 // ---------- démarrage ----------
 
-async function loadCurrent() {
-  let st;
+async function loadCurrent(known) {
+  let st = known;
   try {
-    st = await api('GET', 'status');
+    if (!st) st = await api('GET', 'status');
   } catch (err) {
     if (err.status === 401) {
-      setMsg('Cette barrette ne s’est encore jamais connectée au serveur. Allume-la et vérifie son Wi-Fi.', true);
-      deviceLog = { lines: [], source: `Le serveur refuse la clé de la barrette ${device.id} : elle ne s’est jamais annoncée avec cette clé (pas d’accès internet, ou clé recréée par un flash). Branche-la en USB ou passe en Wi-Fi direct pour lire son journal.` };
+      $('syncNote').hidden = false;
+      $('syncNote').textContent = 'Ta barrette n’est encore jamais allée sur internet. Donne-lui un Wi-Fi : relie-la en Bluetooth ou par câble (onglet Barrette), ou maintiens BOOT dessus.';
+      deviceLog = { lines: [], source: `Le serveur ne reconnaît pas la barrette ${device.id} : jamais connectée à internet, ou clé recréée par une réinstallation.` };
       renderJournal();
+      $('send').textContent = 'Barrette pas encore en ligne';
       return;
     }
     throw err;
   }
+  loadedVersion = st.version;
   showStatus(st);
   // À distance, le site ne voit que ce que la barrette lui a envoyé lors de sa dernière connexion.
-  const stale = !st.local && !st.usb && (!st.online || st.syncedVersion !== st.version);
+  const stale = !st.local && !st.usb && !st.online;
   $('syncNote').hidden = !stale;
-  $('syncNote').textContent = stale
-    ? 'Barrette hors ligne : tu vois son dernier état connu. Pour voir ce qu’elle contient vraiment, branche-la en USB ou passe en Wi-Fi direct.'
-    : '';
-  if (st.local) {
-    $('wifiBox').hidden = false;
-    $('remoteLink').href = `${st.server}/#pair=${st.pair}`;
-    if (st.wifi) renderWifi(st.wifi);
+  $('syncNote').textContent = stale ? 'Barrette hors ligne : tes changements l’attendront.' : '';
+  const nearby = st.local || (st.usb && versionNumber(st.fw) >= MODERN);
+  $('wifiBox').hidden = !nearby;
+  if (nearby && st.wifi) {
+    renderWifi(st.wifi);
     $('onboarding').hidden = Boolean(st.wifiAsked);
   }
-  const s = st.scene;
+  if (st.local) {
+    $('remoteLink').hidden = $('remoteHint').hidden = false;
+    $('remoteLink').href = `${st.server}/#pair=${st.pair}`;
+  }
+  const s = st.scene || {};
   Object.assign(settings, {
     brightness: s.brightness ?? 80,
     flip: Boolean(s.flip),
     stayOnline: s.stayOnline !== false,
     autoSwitch: s.autoSwitch || 0,
+    autoOff: s.autoOff || 0,
     transition: s.transition || 'none',
     battery: s.battery || 'low',
   });
-  slides = (s.slides && s.slides.length ? s.slides : [{}]).map((sl) => {
+  const readable = (t) => String(t || '').replace(/\u00a0/g, ' ');
+  const list = s.slides && s.slides.length ? s.slides : [{}];
+  slides = list.map((sl) => {
     const d = newSlide();
+    const countdown = { ...d.countdown, ...sl.countdown };
     return {
       bg: sl.bg || d.bg,
       kind: sl.kind || 'text',
+      fx: sl.fx || 'none',
       frame: sl.frame || 'none',
       clock: { ...d.clock, ...sl.clock },
-      countdown: { ...d.countdown, ...sl.countdown },
-      text: { ...d.text, ...sl.text },
+      countdown: { ...countdown, label: readable(countdown.label), done: readable(countdown.done) },
+      text: { ...d.text, ...sl.text, content: readable(sl.text && sl.text.content) },
       media: null,
     };
   });
-  current = 0;
-  renderTabs();
-  fillForm();
+  selectSlide(Math.min(current, slides.length - 1));
   // Relit les médias déjà sur la barrette pour les montrer dans l'aperçu.
   const cache = new Map();
-  for (let i = 0; i < s.slides.length; i++) {
-    const m = s.slides[i].media;
-    if (!m) continue;
-    $('mediaInfo').textContent = 'Chargement des médias de la barrette…';
-    if (!cache.has(m.hash)) cache.set(m.hash, decodeHcf(await api('GET', `asset/${m.hash}`)));
-    const decoded = cache.get(m.hash);
-    slides[i].media = { kind: 'remote', frames: decoded.frames, delays: decoded.delays, hash: m.hash, dirty: false };
+  for (let i = 0; i < list.length; i++) {
+    const hash = list[i].media && list[i].media.hash;
+    if (!hash) continue;
+    if (!cache.has(hash)) {
+      setMsg('Lecture des images de la barrette…');
+      cache.set(hash, { kind: 'remote', hash, dirty: false, ...decodeHcf(await api('GET', `asset/${hash}`)) });
+    }
+    slides[i].media = cache.get(hash);
   }
-  resetPlayback();
+  if (cache.size) setMsg('');
+  player.reset();
   updateMediaUi();
+  loaded = true;
+  sentState = snapshot();
+  updateSendState();
 }
 
-// Accueil : la barrette dessinée fait défiler deux apparences d'exemple.
+// Accueil : la barrette dessinée fait défiler quelques modèles.
 function startDemo() {
-  const c = $('demo');
-  const g = c.getContext('2d');
-  const looks = [
-    { bg: '#000000', color: '#ffffff', text: 'ask me about my hair clip' },
-    { bg: '#d71921', color: '#ffffff', text: 'hairclip' },
-  ];
-  let i = 0;
-  let x = W;
-  let last = performance.now();
-  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  function frame(now) {
-    const dt = Math.min(100, now - last);
-    last = now;
-    const look = looks[i];
-    g.fillStyle = look.bg;
-    g.fillRect(0, 0, W, H);
-    g.font = `bold ${FONT_PX[3]}px Helvetica, Arial, sans-serif`;
-    g.textBaseline = 'middle';
-    const tw = g.measureText(look.text).width;
-    if (still) {
-      x = (W - tw) / 2;
-    } else {
-      x -= (70 * dt) / 1000;
-      if (x < -tw) {
-        x = W;
-        i = (i + 1) % looks.length;
-      }
-    }
-    g.fillStyle = look.color;
-    g.fillText(look.text, x, H / 2);
-    if (!$('pair').hidden && !still) requestAnimationFrame(frame);
+  const looks = [9, 6, 3, 4].map((i) => templateSlide(TEMPLATES[i][1]));
+  const demo = new Player($('demo'));
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    demo.draw(looks[1], 0, 1200, true);
+    return;
   }
-  requestAnimationFrame(frame);
+  let last = performance.now();
+  let shown = -1;
+  const begun = last;
+  requestAnimationFrame(function frame(now) {
+    if ($('pair').hidden) return;
+    const i = Math.floor(Math.max(0, now - begun) / 6000) % looks.length;
+    if (i !== shown) {
+      shown = i;
+      demo.reset();
+      demo.textX = W / 2;
+    }
+    demo.draw(looks[i], Math.min(100, Math.max(0, now - last)), now);
+    last = now;
+    requestAnimationFrame(frame);
+  });
 }
 
 function showPairing() {
@@ -1552,7 +1344,7 @@ function showPairing() {
     e.preventDefault();
     const found = parsePairing($('pairCode').value.trim());
     if (!found) {
-      $('pairErr').textContent = 'Lien non reconnu. Il doit contenir « #pair= » suivi du code de la barrette.';
+      $('pairErr').textContent = 'Ce lien n’est pas complet : il doit contenir « #pair= » et le code de la barrette.';
       return;
     }
     storage('set', found);
@@ -1562,25 +1354,34 @@ function showPairing() {
 
 let editorStarted = false;
 
+const loadFailed = (err) => {
+  setMsg(err instanceof TypeError ? 'Connexion impossible. Vérifie ton réseau, puis recharge la page.' : err.message, true);
+  if (!loaded) $('send').textContent = 'Barrette injoignable';
+};
+
 function startEditor() {
   $('pair').hidden = true;
   $('editor').hidden = false;
+  $('share').hidden = LOCAL || !device || !device.token;
   if (editorStarted) {
-    loadCurrent().catch((err) => setMsg(err.message, true));
+    // Le lien a changé : on relit la barrette, sauf si des changements attendent d'être envoyés.
+    if (!loaded || snapshot() === sentState) loadCurrent().catch(loadFailed);
+    else refreshStatus();
     return;
   }
   editorStarted = true;
-  if (LOCAL) {
-    $('forget').hidden = true;
-    bindWifi();
-  }
-  renderTabs();
-  fillForm();
+  $('forget').hidden = LOCAL;
+  $('portalNote').hidden = !PORTAL;
+  bindWifi();
   bindForm();
-  updateMediaUi();
+  $('updateBtn').addEventListener('click', updateClip);
+  selectSlide(0);
+  $('send').disabled = true;
   requestAnimationFrame(tick);
-  loadCurrent().catch((err) => setMsg(err.message, true));
+  loadCurrent().catch(loadFailed);
+  checkLatest();
   setInterval(refreshStatus, 10000);
+  setInterval(() => { if (loaded) updateSendState(); }, 400);
 }
 
 // Câble ou Bluetooth accepté : ce téléphone devient associé (il retrouvera la barrette à distance).
@@ -1593,86 +1394,83 @@ function rememberPair(st) {
   logLine(`Ce téléphone est maintenant associé à la barrette ${id}`);
 }
 
-// Bluetooth : mêmes commandes que l'USB. Un téléphone pas encore associé l'est en sortant,
-// grâce au lien d'association que la barrette renvoie une fois BOOT appuyé.
-async function connectBle() {
-  const link = new HairclipBle();
+// Relie la barrette par câble ou Bluetooth. Renvoie un message d'erreur, vide si tout va bien.
+async function useLink(link, connect, name) {
+  if (usb) return '';
   link.onLog = logLine;
   link.onDisconnect = () => {
+    if (usb !== link) return;
     usb = null;
-    setMsg('Bluetooth coupé.', true);
-    $('bleConnect').textContent = 'Modifier en Bluetooth';
-  };
-  let st;
-  try {
-    st = await link.connect(device ? device.token : '');
-  } catch (err) {
-    const msg = err.name === 'NotFoundError' ? '' : err.message || 'Connexion Bluetooth impossible.';
-    if (msg) setMsg(msg, true);
-    $('bleErr').textContent = msg;
-    link.close();
-    return;
-  }
-  rememberPair(st);
-  usb = link;
-  $('bleConnect').textContent = 'Connectée en Bluetooth';
-  setMsg('Barrette reliée en Bluetooth : tes changements passent sans fil, sans Wi-Fi.');
-  startEditor();
-}
-
-async function connectUsb() {
-  // Ordinateur : port série du web ; téléphone Android : WebUSB.
-  const link = HairclipUsb.supported() ? new HairclipUsb() : new HairclipWebUsb();
-  link.onLog = logLine;
-  link.onDisconnect = () => {
-    usb = null;
-    setMsg('Barrette débranchée.', true);
-    $('usbConnect').textContent = 'Modifier par câble USB';
+    for (const id of ['bleConnect', 'usbConnect']) $(id).disabled = false;
+    if (!updating) setMsg(`${name} : barrette déconnectée.`, true);
     if (!device) location.reload();
   };
   let st;
   try {
-    st = await link.connect();
+    st = await connect();
   } catch (err) {
-    if (err.name !== 'NotFoundError') setMsg(err.message || 'Connexion USB impossible.', true);
-    $('usbErr').textContent = err.name === 'NotFoundError' ? '' : (err.message || 'Connexion USB impossible.');
-    return;
+    link.close();
+    if (err.name === 'NotFoundError') return ''; // fenêtre de choix refermée
+    logLine(`${name} : échec, ${err.message}`);
+    return err.message || 'Connexion impossible, réessaie.';
   }
   rememberPair(st);
   usb = link;
-  $('usbConnect').textContent = 'Connectée par USB';
-  setMsg('Barrette branchée en USB : tes changements passent par le câble.');
+  for (const id of ['bleConnect', 'usbConnect']) $(id).disabled = true;
   startEditor();
+  setMsg(`${name} : barrette reliée.`);
+  return '';
 }
 
-function start() {
-  $('journalCopy')?.addEventListener('click', async () => {
+function connectBle() {
+  const link = new HairclipBle();
+  setMsg('Si la barrette le demande, appuie sur son bouton BOOT.');
+  return useLink(link, () => link.connect(device && device.token ? device.token : ''), 'Bluetooth');
+}
+
+function connectUsb(port) {
+  // Ordinateur : port série du web ; téléphone Android : WebUSB.
+  const link = HairclipUsb.supported() ? new HairclipUsb() : new HairclipWebUsb();
+  return useLink(link, () => link.connect(port), 'Câble USB');
+}
+
+async function start() {
+  $('journalCopy').addEventListener('click', async () => {
     await navigator.clipboard?.writeText($('journalText').textContent).catch(() => {});
     $('journalCopy').textContent = 'Copié';
     setTimeout(() => ($('journalCopy').textContent = 'Copier'), 1500);
   });
   logLine(`Page ouverte : ${LOCAL ? 'Wi-Fi direct' : device ? `barrette ${device.id} associée` : 'aucune barrette associée'}`);
-  if (!LOCAL && window.HairclipUsb && (HairclipUsb.supported() || (window.HairclipWebUsb && HairclipWebUsb.supported()))) {
-    $('usbPair').hidden = false;
-    $('usbPairBtn').addEventListener('click', connectUsb);
-    $('usbLine').hidden = false;
-    $('usbConnect').addEventListener('click', () => { if (!usb) connectUsb(); });
-  }
-  if (!LOCAL && window.HairclipBle) {
-    if (HairclipBle.supported()) {
-      $('blePair').hidden = false;
-      $('blePairBtn').addEventListener('click', connectBle);
-      $('bleLine').hidden = false;
-      $('bleConnect').addEventListener('click', () => { if (!usb) connectBle(); });
-    } else if (/iPhone|iPad/.test(navigator.userAgent)) {
-      $('bleIos').hidden = false;
+  await fontsReady;
+
+  const bind = (id, connect, errId) => $(id).addEventListener('click', async () => {
+    const err = await connect();
+    if (errId) $(errId).textContent = err;
+    if (!errId || device) setMsg(err || $('sendMsg').textContent, Boolean(err));
+  });
+  if (!LOCAL && (HairclipUsb.supported() || HairclipWebUsb.supported())) {
+    $('usbPair').hidden = $('usbConnect').hidden = false;
+    bind('usbPairBtn', () => connectUsb(), 'usbErr');
+    bind('usbConnect', () => connectUsb());
+    if (HairclipUsb.supported()) {
+      // Une barrette déjà autorisée se relie toute seule dès qu'on la branche.
+      navigator.serial.getPorts().then((ports) => {
+        const port = ports.find((p) => p.getInfo().usbVendorId === 0x303a && p.connected !== false);
+        if (port) connectUsb(port);
+      }).catch(() => {});
+      navigator.serial.addEventListener('connect', (e) => setTimeout(() => connectUsb(e.target), 1500));
     }
   }
-  if (!device) {
-    showPairing();
-    return;
+  if (!LOCAL && HairclipBle.supported()) {
+    $('blePair').hidden = $('bleConnect').hidden = false;
+    $('qrTitle').textContent = 'Ou avec l’appareil photo';
+    bind('blePairBtn', connectBle, 'bleErr');
+    bind('bleConnect', connectBle);
+  } else if (/iPhone|iPad/.test(navigator.userAgent)) {
+    $('bleIos').hidden = false;
   }
-  startEditor();
+  if (device) startEditor();
+  else showPairing();
 }
 
 start();

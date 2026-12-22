@@ -11,7 +11,7 @@
 [![Node.js](https://img.shields.io/badge/serveur-Node.js%20sans%20d%C3%A9pendance-111111?style=flat-square)](server/index.js)
 
 **[Ouvrir l'appli](https://hairclip.sxncorp.fr)** &nbsp;·&nbsp;
-**[Télécharger le firmware](https://github.com/SyanCode/HairclipSystem/releases/latest)** &nbsp;·&nbsp;
+**[Installer sur une carte](https://hairclip.sxncorp.fr/installer)** &nbsp;·&nbsp;
 **[Documentation technique](#documentation-technique)**
 
 </div>
@@ -19,7 +19,7 @@
 <br>
 
 Hairclip transforme une carte **LilyGO T-Display-S3** en barrette à cheveux connectée. Tu y
-enregistres jusqu'à huit apparences (photo, GIF, extrait de vidéo, texte qui défile) et tu passes
+enregistres jusqu'à huit apparences (photo, GIF, vidéo, texte avec accents et emojis, heure, décompte) et tu passes
 de l'une à l'autre d'un appui sur la barrette. On la modifie depuis n'importe quel téléphone ou
 ordinateur, **sans application à installer**, sans compte, et même sans internet.
 
@@ -27,13 +27,13 @@ ordinateur, **sans application à installer**, sans compte, et même sans intern
 <table>
   <tr>
     <td align="center" width="33%"><img src="docs/app-apparences.png" alt="Apparences et aperçu en direct" width="250"></td>
-    <td align="center" width="33%"><img src="docs/app-texte.png" alt="Réglages du texte et de la barrette" width="250"></td>
-    <td align="center" width="33%"><img src="docs/app-wifi.png" alt="Gestion du Wi-Fi de la barrette" width="250"></td>
+    <td align="center" width="33%"><img src="docs/app-fond.png" alt="Choix du fond" width="250"></td>
+    <td align="center" width="33%"><img src="docs/app-barrette.png" alt="Réglages de la barrette" width="250"></td>
   </tr>
   <tr>
-    <td align="center"><sub><b>Apparences</b><br>aperçu fidèle à l'écran</sub></td>
-    <td align="center"><sub><b>Texte et réglages</b><br>couleur, taille, défilement</sub></td>
-    <td align="center"><sub><b>Wi-Fi</b><br>facultatif, réglable à tout moment</sub></td>
+    <td align="center"><sub><b>Apparences</b><br>aperçu fidèle, modèles tout faits</sub></td>
+    <td align="center"><sub><b>Fond</b><br>photo, animations, cadres</sub></td>
+    <td align="center"><sub><b>Barrette</b><br>luminosité, extinction, connexion</sub></td>
   </tr>
 </table>
 </div>
@@ -43,9 +43,8 @@ ordinateur, **sans application à installer**, sans compte, et même sans intern
 <table>
   <tr>
     <td width="50%" valign="top">
-      <b>Trois façons de la modifier</b><br>
-      En Wi-Fi direct depuis un téléphone, par câble USB depuis un ordinateur, ou à distance
-      depuis le site. La même appli partout.
+      <b>Partout la même appli</b><br>
+      En Bluetooth, en Wi-Fi direct, par câble USB ou à distance depuis le site.
     </td>
     <td width="50%" valign="top">
       <b>Aucun réseau requis</b><br>
@@ -73,83 +72,61 @@ ordinateur, **sans application à installer**, sans compte, et même sans intern
     </td>
     <td valign="top">
       <b>Pensée pour la batterie</b><br>
-      Wi-Fi coupé automatiquement après usage, veille profonde en un appui, luminosité réglable.
+      Extinction automatique, veille profonde, économie du Wi-Fi, luminosité réduite quand la batterie
+      est presque vide.
     </td>
   </tr>
 </table>
 
 ## Démarrage rapide
 
-**1. Flasher la carte** : depuis Chrome ou Edge, sans rien installer.
+**1. Installer le firmware** : ouvre **[hairclip.sxncorp.fr/installer](https://hairclip.sxncorp.fr/installer)**
+dans Chrome ou Edge sur un ordinateur, branche la carte en USB-C et suis les trois étapes. Apparences,
+Wi-Fi et téléphones associés sont conservés si la carte avait déjà Hairclip.
 
-1. Télécharge **`hairclip-firmware.bin`** dans la [dernière release](https://github.com/SyanCode/HairclipSystem/releases/latest).
-2. Branche la carte en USB-C, ouvre **[esp.huhn.me](https://esp.huhn.me)**, clique **Connect** et choisis son port.
-3. Ajoute le fichier à l'adresse **`0x0`**, clique **Program**, puis débranche et rebranche.
+**2. Relier son téléphone** : maintiens `BOOT` et scanne le QR code affiché. Ou, dans Chrome, touche
+**Relier ma barrette** sur [le site](https://hairclip.sxncorp.fr) (Bluetooth).
 
-> [!TIP]
-> Si la carte n'apparaît pas : maintiens `BOOT`, appuie sur `RST`, relâche `BOOT`, puis recommence.
-> Une mise à jour du firmware conserve les apparences, les réseaux Wi-Fi et l'appairage.
-
-**2. Associer son téléphone** : une fois la barrette sur ton Wi-Fi, appuie sur `BOOT`, choisis
-« Associer un téléphone » et scanne le QR avec l'appareil photo. Le site s'ouvre sur ta barrette et le
-téléphone s'en souvient. Sans Wi-Fi, passe par « Wi-Fi direct » : un premier QR pour rejoindre le
-Wi-Fi de la barrette, `BOOT`, puis un second pour ouvrir l'appli.
-
-**3. Personnaliser** : ajoute tes apparences, touche **Envoyer**. C'est affiché.
-
-## Trois façons de la modifier
-
-| | Wi-Fi direct | Câble USB | À distance |
-|---|---|---|---|
-| **Depuis** | iPhone, Android, ordinateur | Ordinateur (Chrome, Edge) | Partout, sur hairclip.sxncorp.fr |
-| **Internet** | Non | Non | Oui, pour la barrette et le téléphone |
-| **Préparation** | Aucune | Aucune | Un Wi-Fi enregistré dans la barrette |
-| **Comment** | Menu « Wi-Fi direct », puis scanner les deux QR | **Brancher en USB** sur le site | Lien **Utiliser aussi à distance** |
+**3. Personnaliser** : ajoute tes apparences, touche **Envoyer à la barrette**. C'est affiché.
 
 > [!NOTE]
-> Safari ne donne aucun accès à l'USB : sur iPhone, la modification se fait en Wi-Fi direct ou à
-> distance. Sur Android, l'USB dépend de la version de Chrome.
+> Une barrette antérieure à la 0.17 doit passer **une fois** par l'installeur, car le découpage de la
+> mémoire a changé. Ensuite, les mises à jour se font sans fil, depuis le site.
 
-Les changements faits en direct ou en USB sont renvoyés au site dès que la barrette a internet :
+## Quatre façons de la modifier
+
+| | Bluetooth | Wi-Fi direct | Câble USB | À distance |
+|---|---|---|---|---|
+| **Depuis** | Chrome, Edge ; iPhone avec l'appli Bluefy | Tout téléphone ou ordinateur | Chrome, Edge ; Android avec un adaptateur OTG | Partout |
+| **Internet** | Pour ouvrir le site | Non | Pour ouvrir le site | Oui, des deux côtés |
+| **Comment** | **Relier ma barrette** | Maintenir `BOOT`, scanner les QR | **Relier par câble** (automatique ensuite) | Donner un Wi-Fi à la barrette |
+
+Un téléphone jamais associé doit être accepté avec `BOOT` sur la barrette lors d'une liaison Bluetooth.
+Sur iPhone, Safari n'a accès ni au Bluetooth ni à l'USB : utilise le Wi-Fi direct, internet ou Bluefy.
+
+Les changements faits sur place sont renvoyés au site dès que la barrette a internet :
 le site affiche toujours ce qu'il y a réellement sur la barrette.
 
 ## Sur la barrette
 
-| Bouton | Appui court | Appui long (3 s) |
+| Bouton | Appui court | Maintenu |
 |---|---|---|
-| `BOOT` · GPIO 0 | Ouvre le menu ; dans le menu, choisit la ligne | Coupe le Wi-Fi direct |
-| `IO14` · GPIO 14 | Apparence suivante ; dans le menu, ligne suivante | Éteint la barrette |
+| `BOOT` · GPIO 0 | Ouvre le menu ; dans le menu, choisit la ligne | 1,2 s : relier un téléphone (QR code) |
+| `IO14` · GPIO 14 | Apparence suivante ; dans le menu, ligne suivante | 3 s : éteint la barrette |
 
-Au premier allumage, la barrette se présente en quelques écrans animés (ce qu'elle est, ses
-boutons, sa batterie), puis affiche le QR pour la relier à un téléphone : pratique pour l'offrir.
-**Apparences** : un texte (avec effet : arc-en-ciel, vague, rebond, clignotement, machine à écrire,
-contour), l'**heure** (avec secondes ou date) ou un **compte à rebours** (« Noel dans 4j 03h 12m », puis
-un message le jour J ; les secondes en option). Les 10 dernières secondes s'affichent en grand, puis
-une minute de feux d'artifice salue le passage à zéro. La barrette se met à l'heure par internet, ou avec le téléphone à chaque envoi.
-Chaque apparence peut avoir un **cadre** animé (néon, Noël, doré, guirlande, pixel art, cœurs,
-pellicule, arc-en-ciel), et le passage d'une apparence à l'autre une **transition** (fondu, glisser,
-rideau, stores, damier, cercle, glitch, flash blanc, ou au hasard).
-**Câble depuis un téléphone** : sur Android, Chrome se relie à la barrette par câble (WebUSB), avec un
-adaptateur OTG (USB-C mâle vers USB-A femelle) qui fait aussi passer le courant. Sur iPhone, aucun navigateur
-n'a accès à l'USB : passe par le Bluetooth (appli Bluefy), le Wi-Fi direct ou internet.
+Au premier allumage, la barrette se présente en quelques écrans, puis affiche le QR code pour la relier.
+« Mode cadeau », dans les réglages du menu, relance cette présentation au prochain allumage.
 
-**Bluetooth** : le site peut aussi se relier à la barrette en Bluetooth (Chrome ou Edge sur ordinateur
-et Android ; sur iPhone, l'appli Bluefy, car Safari ne le permet pas). Mêmes possibilités qu'en USB, sans
-fil ni Wi-Fi. Un téléphone déjà associé se connecte avec la clé de la barrette ; un nouveau doit être
-accepté avec `BOOT` sur la barrette, et il est alors associé.
+**Apparences** : un texte sur une ou plusieurs lignes, l'**heure** ou un **décompte** (les 10 dernières
+secondes en grand, puis un feu d'artifice), sur une couleur, une photo, un GIF, une vidéo ou une
+**animation** (neige, étoiles, confettis, cœurs, bulles, Matrix, aurore). Le texte a quatre tailles, six
+effets, les accents et les emojis. S'y ajoutent un **cadre** animé et une **transition** d'une apparence à
+l'autre. La barrette se met à l'heure par internet, ou avec le téléphone à chaque envoi.
 
-**Batterie** : une jauge en haut à droite de l'écran (seulement quand elle est faible, toujours, ou
-jamais : réglable dans le menu ou sur le site), et sur le site. Le pourcentage suit la courbe de décharge
-d'une LiPo. Vide, la barrette prévient puis s'éteint pour protéger la batterie.
-Le bouton **Modèles** du site ajoute des apparences toutes faites (Noël, nouvel an, anniversaire, cœurs,
-heure, badge prénom), avec des fonds animés dessinés par le site.
+**Batterie** : la jauge s'affiche si elle est faible, toujours ou jamais. À 15 %, la luminosité est
+limitée ; vide, la barrette prévient puis s'éteint. Elle peut aussi s'éteindre seule après un délai.
 
-Pour offrir une barrette déjà configurée, choisis « Mode cadeau » dans le menu : elle s'éteint, et la
-présentation se relance au prochain allumage.
-
-Le menu donne accès à l'apparence, l'association d'un téléphone (QR code), la luminosité, le changement automatique, le retournement de
-l'écran, le Wi-Fi direct (QR codes), les infos (batterie, réseau, version), la présentation et l'extinction. Il se
-ferme seul après 10 s. Les réglages changés ici sont renvoyés au site.
+**Menu** : relier un téléphone, luminosité, réglages, éteindre. Les réglages changés ici sont renvoyés au site.
 
 **Éteinte**, la barrette est en veille profonde : écran, son alimentation, rétroéclairage et radio
 coupés. Pour la rallumer, maintiens `IO14` 1,5 s ; un simple effleurement la laisse éteinte.
@@ -161,7 +138,7 @@ coupés. Pour la rallumer, maintiens `IO14` 1,5 s ; un simple effleurement la la
 
 Le Wi-Fi direct se coupe seul trois minutes après le départ du dernier téléphone. Un Wi-Fi externe
 (box, partage de connexion) est facultatif : l'appli le propose à la première connexion et le
-gère ensuite dans la section **Wi-Fi de la barrette**, avec trois réseaux mémorisés.
+gère ensuite dans l'onglet **Barrette**, avec trois réseaux mémorisés.
 
 ## Matériel
 
@@ -243,6 +220,27 @@ chargement, toutes les images de toutes les apparences sont copiées en PSRAM : 
 ne demande aucune lecture en flash. `tools/embed_web.py` compresse `public/` en gzip et l'embarque
 dans le firmware à chaque compilation.
 
+L'écran est dessiné par `src/render.h`, et l'aperçu du site par son jumeau `public/render.js` : tout
+changement se fait dans les deux. `src/fonts.h` est produit par `tools/make_fonts.py`. `test/render_test.cpp`
+exécute le rendu sur un ordinateur, sans carte.
+
+</details>
+
+<details>
+<summary><b>Mises à jour</b></summary>
+
+<br>
+
+À chaque nouvelle version sur `main`, la CI dépose sur la branche `firmware` du dépôt `latest.json`
+(`version`, `size`, `sha256`), `app-<version>.bin` et `full-<version>.bin`. Le site et les barrettes les
+lisent directement sur `raw.githubusercontent.com` : un navigateur n'a pas le droit de lire les fichiers
+d'une release.
+
+La mémoire contient deux emplacements de 1,5 Mo. La nouvelle version s'écrit dans l'emplacement libre,
+son empreinte est vérifiée, et la barrette revient seule à l'ancienne si la nouvelle ne démarre pas.
+En Wi-Fi, la barrette télécharge elle-même en vérifiant le certificat de GitHub ; en USB ou en Bluetooth,
+c'est le navigateur qui lui passe le fichier.
+
 </details>
 
 <details>
@@ -272,23 +270,32 @@ l'ordre d'octets des sprites TFT_eSPI : chaque image est copiée telle quelle da
     {
       "media": { "hash": "<sha256 d'un média envoyé>" },
       "bg": "#000000",
-      "text": { "show": true, "content": "salut", "color": "#ffffff", "size": 2, "speed": 60, "position": "center" }
+      "kind": "text",
+      "fx": "snow",
+      "frame": "none",
+      "text": { "show": true, "content": "salut 👋", "color": "#ffffff", "size": 2, "speed": 70, "position": "center", "effect": "none" },
+      "emoji": { "👋": "<largeur, hauteur, pixels ARGB4444, en base64>" }
     }
   ],
   "brightness": 80,
   "flip": false,
   "stayOnline": true,
-  "autoSwitch": 0
+  "autoSwitch": 0,
+  "autoOff": 0
 }
 ```
 
 | Champ | Valeurs |
 |---|---|
 | `slides` | 1 à 8 apparences |
-| `text.size` | 1 à 3 |
+| `kind` | `text`, `clock` ou `countdown` |
+| `fx` | `none`, `snow`, `stars`, `confetti`, `hearts`, `bubbles`, `matrix`, `aurora` |
+| `emoji` | images des emojis du texte, dessinées par le navigateur (12 au plus) |
+| `text.size` | 1 à 4 |
 | `text.speed` | pixels par seconde ; 0 pour un texte fixe et centré |
 | `text.position` | `top`, `center` ou `bottom` |
 | `autoSwitch` | secondes entre deux apparences ; 0 pour le bouton seul |
+| `autoOff` | minutes avant l'extinction ; 0 pour jamais |
 
 </details>
 
@@ -309,6 +316,7 @@ démarrage. La première clé présentée par une barrette devient la sienne.
 | `GET` | `asset/<sha256>` | barrette, appli | Télécharge un média |
 | `POST` | `asset` | barrette, appli | Envoie un média HCF1 |
 | `PUT` | `scene` | barrette, appli | Change l'affichage |
+| `POST` | `update` | appli | Demande à la barrette d'installer `{v, size, sha256}` |
 | `GET` | `status` | appli | En ligne, batterie, version affichée |
 
 </details>
@@ -332,7 +340,7 @@ Mêmes routes sous `/api/local/`, sans clé : le réseau de la barrette est prot
 </details>
 
 <details>
-<summary><b>Protocole USB</b></summary>
+<summary><b>Protocole USB et Bluetooth</b></summary>
 
 <br>
 
@@ -345,6 +353,8 @@ le reste de la sortie série est ignoré.
 | `{"op":"get","hash":"…"}` | `@{"op":"get","size":n}` puis `n` octets |
 | `{"op":"asset","size":n}` | `@{"op":"ready"}`, puis `n` octets par blocs de 16 Ko confirmés par `@{"op":"ack","got":…}`, puis `@{"op":"asset","hash":…}` |
 | `{"op":"scene","size":n}` | `@{"op":"ready"}`, puis les `n` octets du JSON, puis `@{"op":"scene", …}` |
+| `{"op":"ota","size":n,"sha256":"…"}` | Comme `asset`, puis `@{"op":"ota","ok":true}` et redémarrage |
+| `{"op":"wifi"}` · `wifi-scan` · `wifi-add` · `wifi-forget` · `wifi-skip` | Mêmes réglages que par l'API locale |
 
 En cas d'erreur : `@{"ok":false,"error":"…"}`.
 
@@ -357,6 +367,7 @@ En cas d'erreur : `@{"ok":false,"error":"…"}`.
 
 ```sh
 npm start        # Node.js 18 ou plus, port 7110
+npm test
 ```
 
 | Variable | Défaut | Rôle |
@@ -366,7 +377,8 @@ npm start        # Node.js 18 ou plus, port 7110
 
 Place un proxy HTTPS devant (nginx, Caddy) avec un délai d'au moins 60 s, la barrette gardant une
 requête ouverte 25 s. Pour qu'une barrette utilise ton serveur, change `HC_SERVER` dans
-`firmware/platformio.ini` et recompile.
+`firmware/platformio.ini` et recompile. Pour tes propres mises à jour, change aussi `HC_FIRMWARE`
+(`firmware/src/main.cpp`), `FIRMWARE_URL` (`public/app.js`) et `SOURCE` (`public/installer.js`).
 
 </details>
 
@@ -389,10 +401,10 @@ Chaque push compile le firmware sur GitHub Actions. Sur `main`, une nouvelle val
 
 ## Limites connues
 
-- Le texte utilise les polices FreeFont, limitées à l'ASCII : l'appli retire les accents et remplace les emojis par `?`.
+- Le texte couvre l'alphabet latin d'Europe de l'Ouest et les emojis ; les autres écritures s'affichent en `?`.
 - Une vidéo est découpée en 4 s au maximum, à 12 images par seconde.
 - Si la barrette est modifiée à distance pendant qu'elle est hors ligne, puis sur place, la version faite sur place l'emporte.
-- La barrette ne vérifie pas le certificat HTTPS du serveur ; sa clé ne donne accès qu'à son propre affichage.
+- La barrette ne vérifie pas le certificat HTTPS du serveur (elle vérifie celui de GitHub pour les mises à jour) ; sa clé ne donne accès qu'à son propre affichage.
 
 ## Licence
 

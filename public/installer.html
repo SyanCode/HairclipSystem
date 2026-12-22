@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Installer Hairclip sur une carte T-Display-S3</title>
+  <meta name="description" content="Installe ou met à jour le firmware Hairclip sur une carte LilyGO T-Display-S3, depuis Chrome ou Edge, sans télécharger de logiciel.">
+  <meta name="theme-color" content="#f4f4f3">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">hairclip</a>
+  </header>
+
+  <main class="install">
+    <h1>Installer Hairclip sur la carte</h1>
+    <p class="lead">Une seule fois, par câble, depuis un ordinateur. Ensuite, la barrette se met à jour sans fil.</p>
+    <p id="unsupported" class="note" hidden>Ce navigateur ne sait pas parler à un appareil USB. Ouvre cette page avec Chrome ou Edge, sur un ordinateur.</p>
+    <ol class="steps">
+      <li><span>Branche la carte à l’ordinateur avec un câble USB-C qui transmet les données.</span></li>
+      <li><span>Maintiens <kbd>BOOT</kbd>, appuie une fois sur <kbd>RST</kbd>, puis relâche <kbd>BOOT</kbd>. L’écran reste noir, c’est normal.</span></li>
+      <li><span>Touche « Installer » et choisis la carte dans la liste (« USB JTAG » ou « ESP32-S3 »).</span></li>
+    </ol>
+    <label class="switch"><input type="checkbox" id="erase"><span>Tout effacer avant<small>Pour repartir de zéro. Sinon, apparences, Wi-Fi et téléphones associés sont gardés.</small></span></label>
+    <div class="actions">
+      <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
+      <p id="msg" class="send-msg" role="status"></p>
+      <button type="button" id="install" class="primary">Installer</button>
+      <a id="done" class="btn-link" href="/" hidden>Relier la barrette</a>
+    </div>
+    <details class="journal"><summary>Détails</summary><pre id="log"></pre></details>
+  </main>
+
+  <footer class="foot">
+    <a href="https://github.com/SyanCode/HairclipSystem">Code source</a>
+    <a href="/mentions-legales">Mentions légales</a>
+    <a href="/confidentialite">Confidentialité</a>
+  </footer>
+  <script type="module" src="/installer.js"></script>
+</body>
+</html>

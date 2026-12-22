@@ -10,8 +10,11 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
+#include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
+#include <Update.h>
+#include "esp_ota_ops.h"
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 #include <TFT_eSPI.h>
@@ -19,18 +22,25 @@
 #include "driver/rtc_io.h"
 #include "driver/gpio.h"
 #include "mbedtls/sha256.h"
+#include "mbedtls/base64.h"
 #include <time.h>
 #include <NimBLEDevice.h>
 #include <freertos/stream_buffer.h>
 #include <climits>
 #include <sys/time.h>
 #include "web_files.h"  // webapp embarquée (générée par tools/embed_web.py)
+#include "roots.h"
 
 #ifndef HC_SERVER
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.16.1";
+// Où la CI dépose chaque version (branche « firmware » du dépôt).
+#ifndef HC_FIRMWARE
+#define HC_FIRMWARE "https://raw.githubusercontent.com/SyanCode/HairclipSystem/firmware"
+#endif
+
+static const char *FW_VERSION = "0.17.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -39,17 +49,13 @@ static const int PIN_BTN_BOOT = 0;
 static const int PIN_BTN_KEY = 14;
 static const int PIN_BL = 38;
 
-static const int SCREEN_W = 320;
-static const int SCREEN_H = 170;
-static const size_t FRAME_BYTES = SCREEN_W * SCREEN_H * 2;
-static const int MAX_FRAMES = 48;
 static const int MAX_NETWORKS = 3;
-static const int MAX_SLIDES = 8;
 
 // ---------------------------------------------------------------- état partagé
 
 TFT_eSPI tft;
 TFT_eSprite spr(&tft);
+#include "ui.h"  // tout le dessin (render.h, ui.h) se fait dans spr
 Preferences prefs;
 
 String deviceId;   // 12 caractères hexadécimaux, dérivés de l'adresse MAC
@@ -60,8 +66,8 @@ volatile bool syncRequested = false;   // bouton -> net : se reconnecter mainten
 volatile bool apRequested = false;     // bouton -> local : allumer le Wi-Fi de la barrette
 volatile bool apActive = false;
 volatile bool apStopRequested = false;
-volatile int directPage = -1;          // écran QR : -1 caché, 0 Wi-Fi direct, 1 adresse, 2 appairage
-static void introStart();  // présentation (définie plus bas, avec l'affichage)
+volatile int directPage = PAGE_NONE;   // écran QR affiché (ConnectPage, dans ui.h)
+volatile int otaPct = -1;              // -1 : pas de mise à jour en cours
 volatile int downloadPct = -1;         // -1 : pas de téléchargement en cours
 volatile bool wifiOnline = false;
 volatile uint32_t lastServerOk = 0;
@@ -116,34 +122,12 @@ static String wifiReasonText(int r) {
   }
 }
 
-struct Slide {
-  uint16_t bg = TFT_BLACK;
-  bool textShow = true;
-  String text;
-  uint16_t textColor = TFT_WHITE;
-  int textSize = 2;
-  int speed = 60;
-  int textY = 85;
-  uint8_t kind = 0;    // 0 texte, 1 heure, 2 compte à rebours
-  uint8_t effect = 0;  // 0 aucun, 1 arc-en-ciel, 2 clignote, 3 rebond, 4 vague, 5 machine à écrire, 6 contour
-  bool clockSeconds = false;
-  bool clockDate = false;
-  time_t target = 0;   // fin du compte à rebours (secondes UTC)
-  String cdLabel;      // « Noel dans »
-  String cdDone;       // affiché une fois l'heure passée
-  bool cdSeconds = false;  // décompte avec les secondes, même à plusieurs jours
-  uint8_t frameTheme = 0;  // cadre : 0 aucun, 1 néon, 2 Noël, 3 doré, 4 guirlande, 5 pixel, 6 cœurs, 7 film, 8 arc-en-ciel
-  String hash;
-  uint8_t *frames = nullptr;  // images en PSRAM, déjà dans l'ordre d'octets du sprite
-  int frameCount = 0;
-  uint16_t delays[MAX_FRAMES];
-};
-
 struct Settings {
   int brightness = 80;
   bool flip = false;
   bool stayOnline = true;
   int autoSwitch = 0;  // secondes entre deux apparences, 0 = au bouton
+  int autoOff = 0;     // minutes sans toucher à la barrette avant extinction, 0 = jamais
   int batteryShow = 1;  // jauge à l'écran : 0 jamais, 1 si faible (20 % ou moins), 2 toujours
   int transition = 0;  // 0 aucune, 1 fondu, 2 glisser, 3 rideau, 4 stores, 5 damier, 6 cercle, 7 glitch, 8 flash, 9 au hasard
 };
@@ -159,31 +143,13 @@ RTC_DATA_ATTR int currentSlide = 0;
 static uint16_t hexTo565(const char *hex, uint16_t fallback) {
   if (!hex || strlen(hex) != 7 || hex[0] != '#') return fallback;
   long v = strtol(hex + 1, nullptr, 16);
-  return tft.color565((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
-}
-
-// Les polices de l'écran ne couvrent que l'ASCII : un caractère accentué
-// devient sa lettre de base côté webapp ; ce qui reste devient « ? ».
-static String asciiOnly(const String &in) {
-  String out;
-  out.reserve(in.length());
-  for (size_t i = 0; i < in.length(); i++) {
-    uint8_t c = in[i];
-    if (c < 0x80) {
-      if (c >= 0x20) out += (char)c;
-    } else if (c >= 0xC0) {
-      out += '?';  // début d'une séquence UTF-8, les octets suivants sont ignorés
-    }
-  }
-  return out;
+  return rgb((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
 }
 
 // ---------------------------------------------------------------- heure
 //
 // L'heure vient d'internet (NTP) quand la barrette est en ligne, sinon du téléphone à
 // chaque envoi (champ « now » de la scène). Le fuseau (« tz », format POSIX) vient du site.
-
-static bool timeValid() { return time(nullptr) > 1735689600; }  // après le 1er janvier 2025
 
 // Heure donnée par le téléphone ou le serveur : on la prend si la nôtre est absente ou fausse.
 static void clockHint(JsonVariant now) {
@@ -224,9 +190,6 @@ static void applyTimezone(const char *tz) {
   tzset();
 }
 
-static const char *DAYS_FR[] = {"dim", "lun", "mar", "mer", "jeu", "ven", "sam"};
-static const char *MONTHS_FR[] = {"jan", "fev", "mars", "avr", "mai", "juin", "juil", "aout", "sept", "oct", "nov", "dec"};
-
 static int batteryMillivolts() { return analogReadMilliVolts(PIN_BAT) * 2; }
 
 // Sans batterie, la broche voit l'alimentation USB (~5 V).
@@ -257,7 +220,12 @@ static int batteryPercent() {
   return batteryPercentFor((int)batteryAvg);
 }
 
+// Batterie presque vide : l'écran baisse de lui-même, pour tenir plus longtemps.
+static const int SAVER_PCT = 15;
+static const int SAVER_BRIGHTNESS = 35;
+
 static void setBrightness(int pct) {
+  if (batteryAvg > 0 && !onUsbPower() && batteryPercentFor((int)batteryAvg) <= SAVER_PCT) pct = min(pct, SAVER_BRIGHTNESS);
   pct = constrain(pct, 5, 100);
   ledcWrite(0, map(pct, 0, 100, 0, 255));
 }
@@ -279,30 +247,24 @@ static String apPassword() { return token.substring(0, 12); }
 
 static const char *DIRECT_URL = "http://192.168.4.1";
 
-// ---------------------------------------------------------------- écrans fixes
+// ---------------------------------------------------------------- écrans QR
 
-static TFT_eSPI *qrTarget = nullptr;
-static int qrX = 0, qrY = 0, qrScale = 4;
+static int qrX = 0, qrY = 0, qrBox = 0;
 
 static void qrDraw(esp_qrcode_handle_t qr) {
   int size = esp_qrcode_get_size(qr);
-  int px = qrScale;
-  int quiet = 2 * px;
-  qrTarget->fillRect(qrX, qrY, size * px + 2 * quiet, size * px + 2 * quiet, TFT_WHITE);
-  for (int y = 0; y < size; y++) {
-    for (int x = 0; x < size; x++) {
-      if (esp_qrcode_get_module(qr, x, y)) {
-        qrTarget->fillRect(qrX + quiet + x * px, qrY + quiet + y * px, px, px, TFT_BLACK);
-      }
-    }
-  }
+  int px = max(1, qrBox / (size + 4));  // deux modules de marge de chaque côté
+  int pad = (qrBox - size * px) / 2;
+  spr.fillRect(qrX, qrY, qrBox, qrBox, TFT_WHITE);
+  for (int y = 0; y < size; y++)
+    for (int x = 0; x < size; x++)
+      if (esp_qrcode_get_module(qr, x, y)) spr.fillRect(qrX + pad + x * px, qrY + pad + y * px, px, px, TFT_BLACK);
 }
 
-static void drawQr(const String &text, int x, int y, int scale) {
-  qrTarget = &tft;
+static void uiQr(const String &text, int x, int y, int box) {
   qrX = x;
   qrY = y;
-  qrScale = scale;
+  qrBox = box;
   esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
   cfg.display_func = qrDraw;
   cfg.max_qrcode_version = 7;
@@ -310,66 +272,28 @@ static void drawQr(const String &text, int x, int y, int scale) {
   esp_qrcode_generate(&cfg, text.c_str());
 }
 
-static void screenMessage(const char *title, const String &line1, const String &line2 = "") {
+// Avant que le tampon d'image existe : police intégrée, sans accents.
+static void screenError(const char *title, const char *line) {
   tft.fillScreen(TFT_BLACK);
   tft.setTextColor(TFT_WHITE, TFT_BLACK);
   tft.setTextDatum(TL_DATUM);
-  tft.setFreeFont(&FreeSansBold12pt7b);
-  tft.drawString(title, 14, 20);
   tft.setTextFont(2);
-  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  tft.drawString(line1, 14, 70);
-  tft.drawString(line2, 14, 92);
+  tft.drawString(title, 14, 40);
+  tft.drawString(line, 14, 70);
+}
+
+static void screenMessage(const String &title, const String &line1, const String &line2 = "") {
+  drawMessage(title, line1, line2);
+  spr.pushSprite(0, 0);
 }
 
 // Lien qui associe un téléphone à cette barrette, sur le site.
 static String pairUrl() { return String(HC_SERVER) + "/#pair=" + deviceId + "-" + token; }
 
-// Associer un téléphone : un seul QR, le lien d'appairage du site.
-static void screenPair() {
-  tft.fillScreen(TFT_BLACK);
-  drawQr(pairUrl(), 3, 3, 4);
-  tft.setTextDatum(TL_DATUM);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setFreeFont(&FreeSansBold9pt7b);
-  tft.drawString("Associer", 184, 14);
-  tft.setTextFont(2);
-  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  tft.drawString("Scanne avec", 184, 42);
-  tft.drawString("l'appareil photo", 184, 60);
-  tft.drawString("du telephone.", 184, 78);
-  tft.drawString(wifiOnline ? "Ensuite, partout." : "Wi-Fi requis", 184, 104);
-  tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
-  tft.drawString("Bouton : fermer", 184, 140);
-}
-
-// Mode direct, deux écrans : d'abord rejoindre le Wi-Fi, puis ouvrir l'appli.
-static void screenDirect(int page) {
-  if (page == 2) return screenPair();
-  tft.fillScreen(TFT_BLACK);
-  if (page == 0) {
-    drawQr("WIFI:T:WPA;S:" + apName() + ";P:" + apPassword() + ";;", 6, 6, 4);
-  } else {
-    drawQr(DIRECT_URL, 18, 18, 5);
-  }
-  tft.setTextDatum(TL_DATUM);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setFreeFont(&FreeSansBold9pt7b);
-  tft.drawString(page == 0 ? "1. Wi-Fi" : "2. Appli", 178, 14);
-  tft.setTextFont(2);
-  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  if (page == 0) {
-    tft.drawString("Scanne pour te", 178, 42);
-    tft.drawString("connecter a", 178, 60);
-    tft.drawString(apName(), 178, 78);
-    tft.drawString("Mdp " + apPassword(), 178, 100);
-  } else {
-    tft.drawString("Scanne ou ouvre", 178, 42);
-    tft.drawString("192.168.4.1", 178, 60);
-    tft.drawString("ou hairclip.local", 178, 78);
-  }
-  tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
-  tft.drawString(page == 0 ? "BOOT : suite" : "BOOT : fermer", 178, 140);
+static void screenConnect(int page) {
+  String qr = page == PAGE_PAIR ? pairUrl() : page == PAGE_APP ? String(DIRECT_URL) : "WIFI:T:WPA;S:" + apName() + ";P:" + apPassword() + ";;";
+  drawConnect(page, qr, apName(), apPassword());
+  spr.pushSprite(0, 0);
 }
 
 // ---------------------------------------------------------------- scène et médias
@@ -402,9 +326,66 @@ static bool loadAsset(Slide &sl) {
 static void freeSlides() {
   for (int i = 0; i < MAX_SLIDES; i++) {
     if (slides[i].frames) free(slides[i].frames);
+    for (int k = 0; k < slides[i].emojiCount; k++) free(slides[i].emoji[k].px);
     slides[i] = Slide();
   }
   slideCount = 0;
+}
+
+// Écrit la scène d'un coup : une coupure pendant l'écriture laisse l'ancienne intacte.
+static bool writeScene(JsonVariantConst doc) {
+  File f = LittleFS.open("/scene.tmp", "w");
+  if (!f) return false;
+  size_t n = serializeJson(doc, f);
+  f.close();
+  if (n != measureJson(doc)) return false;
+  // Le remplacement échoue si une autre tâche est en train de lire la scène : on insiste un peu.
+  for (int i = 0; i < 20; i++) {
+    if (LittleFS.rename("/scene.tmp", "/scene.json")) return true;
+    delay(25);
+  }
+  return false;
+}
+
+// Rang d'un nom dans une liste, 0 s'il n'y est pas.
+template <size_t N>
+static int nameIndex(const char *const (&names)[N], const char *name) {
+  for (size_t i = 0; i < N; i++)
+    if (!strcmp(names[i], name)) return i;
+  return 0;
+}
+
+static String utf8Private(int i) {  // caractère U+E000 + i
+  char s[4] = {(char)0xEE, (char)(0x80 + (i >> 6)), (char)(0x80 + (i & 63)), 0};
+  return s;
+}
+
+// Dessins envoyés par le site pour ce que la police n'a pas : { "💖": base64(largeur, hauteur, ARGB4444) }.
+// Chacun est remplacé dans les textes de l'apparence par un caractère réservé.
+static void loadEmoji(Slide &sl, JsonObject map) {
+  for (JsonPair kv : map) {
+    if (sl.emojiCount >= MAX_EMOJI) break;
+    const char *b64 = kv.value() | "";
+    size_t len = strlen(b64), got = 0;
+    if (!len || !kv.key().size()) continue;
+    uint8_t *raw = (uint8_t *)ps_malloc(len * 3 / 4 + 4);
+    if (!raw) break;
+    bool ok = !mbedtls_base64_decode(raw, len * 3 / 4 + 4, &got, (const uint8_t *)b64, len) && got > 2 && raw[0] && raw[1] &&
+              got == 2 + (size_t)raw[0] * raw[1] * 2;
+    uint16_t *px = ok ? (uint16_t *)ps_malloc(got - 2) : nullptr;
+    if (px) {
+      memcpy(px, raw + 2, got - 2);
+      Emoji &e = sl.emoji[sl.emojiCount];
+      e.w = raw[0];
+      e.h = raw[1];
+      e.px = px;
+      String code = utf8Private(sl.emojiCount++);
+      sl.text.replace(kv.key().c_str(), code);
+      sl.cdLabel.replace(kv.key().c_str(), code);
+      sl.cdDone.replace(kv.key().c_str(), code);
+    }
+    free(raw);
+  }
 }
 
 static void loadScene() {
@@ -421,37 +402,36 @@ static void loadScene() {
       applyTimezone(doc["tz"] | "");
       String bs = String(doc["battery"] | "low");
       settings.batteryShow = bs == "never" ? 0 : bs == "always" ? 2 : 1;
-      static const char *TRANSITIONS[] = {"none", "fade", "push", "wipe", "blinds", "checker", "iris", "glitch", "flash", "random"};
-      String tr = String(doc["transition"] | "none");
-      for (int e = 0; e < 10; e++) if (tr == TRANSITIONS[e]) settings.transition = e;
+      settings.autoOff = constrain((int)(doc["autoOff"] | 0), 0, 1440);
+      static const char *const TRANSITIONS[] = {"none", "fade", "push", "wipe", "blinds", "checker", "iris", "glitch", "flash", "random"};
+      settings.transition = nameIndex(TRANSITIONS, doc["transition"] | "none");
       for (JsonObject js : doc["slides"].as<JsonArray>()) {
         if (slideCount >= MAX_SLIDES) break;
         Slide &sl = slides[slideCount++];
         sl.bg = hexTo565(js["bg"] | "#000000", TFT_BLACK);
         JsonObject t = js["text"];
         sl.textShow = t["show"] | true;
-        sl.text = asciiOnly(String(t["content"] | ""));
+        sl.text = String(t["content"] | "");
         sl.textColor = hexTo565(t["color"] | "#ffffff", TFT_WHITE);
-        sl.textSize = constrain((int)(t["size"] | 2), 1, 3);
+        sl.textSize = constrain((int)(t["size"] | 2), 1, 4);
         sl.speed = constrain((int)(t["speed"] | 60), 0, 240);
         String pos = String(t["position"] | "center");
         sl.textY = pos == "top" ? 30 : pos == "bottom" ? 140 : 85;
-        static const char *EFFECTS[] = {"none", "rainbow", "blink", "bounce", "wave", "typewriter", "outline"};
-        String effect = String(t["effect"] | "none");
-        sl.effect = 0;
-        for (int e = 0; e < 7; e++) if (effect == EFFECTS[e]) sl.effect = e;
+        static const char *const EFFECTS[] = {"none", "rainbow", "blink", "bounce", "wave", "typewriter", "outline"};
+        sl.effect = nameIndex(EFFECTS, t["effect"] | "none");
+        static const char *const FX[] = {"none", "snow", "stars", "confetti", "hearts", "bubbles", "matrix", "aurora"};
+        sl.fx = nameIndex(FX, js["fx"] | "none");
         String kind = String(js["kind"] | "text");
         sl.kind = kind == "clock" ? 1 : kind == "countdown" ? 2 : 0;
         sl.clockSeconds = js["clock"]["seconds"] | false;
         sl.clockDate = js["clock"]["date"] | false;
         sl.target = (time_t)(js["countdown"]["target"] | 0.0);
-        sl.cdLabel = asciiOnly(String(js["countdown"]["label"] | ""));
-        sl.cdDone = asciiOnly(String(js["countdown"]["done"] | ""));
+        sl.cdLabel = String(js["countdown"]["label"] | "");
+        sl.cdDone = String(js["countdown"]["done"] | "");
         sl.cdSeconds = js["countdown"]["seconds"] | false;
-        static const char *FRAMES[] = {"none", "neon", "xmas", "gold", "lights", "pixel", "hearts", "film", "rainbow"};
-        String fr = String(js["frame"] | "none");
-        sl.frameTheme = 0;
-        for (int e = 0; e < 9; e++) if (fr == FRAMES[e]) sl.frameTheme = e;
+        static const char *const FRAMES[] = {"none", "neon", "xmas", "gold", "lights", "pixel", "hearts", "film", "rainbow"};
+        sl.frameTheme = nameIndex(FRAMES, js["frame"] | "none");
+        loadEmoji(sl, js["emoji"]);
         if (!js["media"].isNull()) sl.hash = String(js["media"]["hash"] | "");
         // Deux apparences peuvent partager le même média : on ne le charge qu'une fois.
         if (sl.hash.length()) {
@@ -549,9 +529,101 @@ static String apiUrl(const String &action) {
   return String(HC_SERVER) + "/api/d/" + deviceId + "/" + action;
 }
 
+// ---------------------------------------------------------------- mise à jour du firmware
+//
+// La nouvelle version s'écrit dans l'emplacement libre ; la barrette ne bascule dessus qu'une fois
+// l'empreinte vérifiée, et revient à l'ancienne si la nouvelle ne démarre pas jusqu'au bout.
+
+// Faux avec l'ancienne table de partitions (avant la 0.17) : une installation par câble est nécessaire.
+static bool otaReady() { return esp_ota_get_next_update_partition(nullptr) != nullptr; }
+
+// Empêche Arduino de valider l'image avant la fin de setup().
+extern "C" bool verifyRollbackLater() { return true; }
+
+static uint8_t netBuf[4096];   // téléchargements (netTask)
+static uint8_t linkBuf[4096];  // câble et Bluetooth (un seul à la fois, sous linkMutex)
+
+static String otaStart(size_t size) {
+  if (!otaReady()) return "Cette première mise à jour se fait par câble USB, depuis la page Installer du site.";
+  if (!onUsbPower() && batteryPercent() < 20) return "Batterie trop faible : branche la barrette, puis réessaie.";
+  if (!Update.begin(size, U_FLASH)) return "Mise à jour trop grosse pour la barrette.";
+  otaPct = 0;
+  return "";
+}
+
+static String otaFinish(bool same) {
+  otaPct = -1;
+  if (!same) Update.abort();
+  if (!same || !Update.end()) return "Mise à jour abîmée pendant le transfert : rien n'a changé, réessaie.";
+  return "";
+}
+
+static void otaRestart() {
+  hcLog("Mise à jour installée, redémarrage");
+  saveClock();
+  delay(600);
+  ESP.restart();
+}
+
+static String shaHex(mbedtls_sha256_context &sha) {
+  uint8_t digest[32];
+  mbedtls_sha256_finish_ret(&sha, digest);
+  mbedtls_sha256_free(&sha);
+  char hex[65];
+  for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+  return hex;
+}
+
+// Mise à jour demandée depuis le site : { v, size, sha256 }. Le site indique la version ;
+// la barrette la prend elle-même sur GitHub, dont elle vérifie le certificat.
+static void otaFromServer(JsonObject u) {
+  size_t size = u["size"] | 0;
+  String want = u["sha256"] | "", v = u["v"] | "";
+  for (char c : v) if (!isdigit(c) && c != '.') return;
+  if (!size || want.length() != 64 || !v.length() || v == FW_VERSION) return;
+  hcLog("Mise à jour vers la " + v);
+  String err = otaStart(size);
+  if (!err.length()) {
+    WiFiClientSecure secure;
+    secure.setCACert(ROOT_CA);
+    HTTPClient http;
+    http.setTimeout(20000);
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    mbedtls_sha256_starts_ret(&sha, 0);
+    size_t got = 0;
+    int code = http.begin(secure, String(HC_FIRMWARE) + "/app-" + v + ".bin") ? http.GET() : -1;
+    if (code == 200 && http.getSize() == (int)size) {
+      WiFiClient *stream = http.getStreamPtr();
+      uint8_t *buf = netBuf;
+      uint32_t last = millis();
+      while (got < size && millis() - last < 20000) {
+        size_t avail = stream->available();
+        if (!avail) {
+          delay(2);
+          continue;
+        }
+        int n = stream->readBytes(buf, min(min(avail, sizeof(netBuf)), size - got));
+        if (n <= 0) continue;
+        if (Update.write(buf, n) != (size_t)n) break;
+        mbedtls_sha256_update_ret(&sha, buf, n);
+        got += n;
+        last = millis();
+        otaPct = (int)((uint64_t)got * 100 / size);
+      }
+    }
+    http.end();
+    bool same = shaHex(sha) == want && got == size;
+    err = otaFinish(same);
+    if (code != 200) err = "GitHub injoignable ou certificat refusé (" + String(code) + ")";
+  }
+  if (err.length()) hcLog("Échec de la mise à jour : " + err);
+  else otaRestart();
+}
+
 static String telemetry(uint32_t version) {
   return "?v=" + String(version) + "&mv=" + String(batteryMillivolts()) + "&pct=" + String(batteryPercent()) + "&usb=" + (onUsbPower() ? "1" : "0") +
-         "&rssi=" + String(WiFi.RSSI());
+         "&rssi=" + String(WiFi.RSSI()) + "&ota=" + (otaReady() ? "1" : "0");
 }
 
 // Télécharge un média dans /a/<hash>.tmp puis le renomme en .bin.
@@ -577,7 +649,6 @@ static bool downloadAsset(WiFiClientSecure &client, const String &hash) {
     return false;
   }
   WiFiClient *stream = http.getStreamPtr();
-  static uint8_t buf[4096];
   int got = 0;
   uint32_t lastData = millis();
   downloadPct = 0;
@@ -587,9 +658,9 @@ static bool downloadAsset(WiFiClientSecure &client, const String &hash) {
       delay(2);
       continue;
     }
-    int n = stream->readBytes(buf, min(avail, sizeof(buf)));
+    int n = stream->readBytes(netBuf, min(avail, sizeof(netBuf)));
     if (n <= 0) continue;
-    out.write(buf, n);
+    out.write(netBuf, n);
     got += n;
     lastData = millis();
     downloadPct = (int)((int64_t)got * 100 / total);
@@ -629,8 +700,12 @@ static uint32_t applyPayload(WiFiClientSecure &client, const String &body, uint3
   JsonDocument doc;
   if (deserializeJson(doc, body)) return current;
   clockHint(doc["now"]);
+  if (doc["update"].is<JsonObject>()) {
+    client.stop();  // deux connexions chiffrées à la fois ne tiendraient pas en mémoire
+    otaFromServer(doc["update"]);
+  }
   uint32_t v = doc["v"] | 0;
-  if (v == 0 || v == current) return current;
+  if (v == 0 || v == current || doc["scene"].isNull()) return current;
 
   JsonObject s = doc["scene"];
   String hashes[MAX_SLIDES];
@@ -650,9 +725,7 @@ static uint32_t applyPayload(WiFiClientSecure &client, const String &body, uint3
     if (!downloadAsset(client, hashes[i])) return current;  // on réessaiera au prochain tour
   }
 
-  File f = LittleFS.open("/scene.json", "w");
-  serializeJson(s, f);
-  f.close();
+  if (!writeScene(s)) return current;
   prefs.begin("hc", false);
   prefs.putUInt("v", v);
   prefs.end();
@@ -933,6 +1006,7 @@ static void buildLocalStatus(JsonDocument &d) {
   d["charging"] = onUsbPower();
   d["pair"] = deviceId + "-" + token;
   d["server"] = HC_SERVER;
+  d["ota"] = otaReady();
   addWifiState(d);
   logInto(d["log"].to<JsonArray>());
   lprefs.begin("hc", true);
@@ -949,7 +1023,11 @@ static void buildLocalStatus(JsonDocument &d) {
   d["scene"] = scene;
 }
 
+static volatile bool portalDone = false;  // l'appli est ouverte sur le téléphone connecté
+
 static void sendLocalStatus() {
+  portalDone = true;
+  directPage = PAGE_NONE;  // le téléphone parle à la barrette : on quitte l'écran QR
   if (web.hasArg("now")) {
     JsonDocument n;
     n["now"] = web.arg("now").toDouble();
@@ -997,9 +1075,7 @@ static void handleUploadChunk() {
 static void handleUploadDone() {
   if (!upStarted) return sendError(400, "Aucun fichier reçu.");
   upStarted = false;
-  uint8_t digest[32];
-  mbedtls_sha256_finish_ret(&upSha, digest);
-  mbedtls_sha256_free(&upSha);
+  String hash = shaHex(upSha);
   if (!upOk) {
     LittleFS.remove("/a/up.tmp");
     return sendError(400, "Envoi interrompu ou mémoire pleine.");
@@ -1019,9 +1095,6 @@ static void handleUploadDone() {
     LittleFS.remove("/a/up.tmp");
     return sendError(400, "Format de média invalide.");
   }
-  char hex[65];
-  for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
-  String hash = hex;
   if (LittleFS.exists(assetPath(hash))) LittleFS.remove("/a/up.tmp");
   else LittleFS.rename("/a/up.tmp", assetPath(hash));
   noteRecentUpload(hash);
@@ -1059,9 +1132,7 @@ static String applySceneJson(const String &body) {
   }
   if (total > MAX_FRAMES) return "Trop d'images au total pour la mémoire de la barrette.";
 
-  File f = LittleFS.open("/scene.json", "w");
-  serializeJson(doc, f);
-  f.close();
+  if (!writeScene(doc)) return "Mémoire de la barrette pleine.";
   // À renvoyer au site dès que la barrette aura internet, pour qu'il montre la même chose.
   lprefs.begin("hc", false);
   lprefs.putBool("lp", true);
@@ -1153,9 +1224,8 @@ static void sendWifiState() {
 }
 
 // Réseaux visibles. Le Wi-Fi de la barrette peut décrocher une seconde pendant la recherche.
-static void handleWifiScan() {
+static void scanNetworksInto(JsonDocument &d) {
   int found = WiFi.scanNetworks();
-  JsonDocument d;
   JsonArray list = d["networks"].to<JsonArray>();
   for (int i = 0; i < found; i++) {
     String ssid = WiFi.SSID(i);
@@ -1169,21 +1239,33 @@ static void handleWifiScan() {
     o["secure"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
   }
   WiFi.scanDelete();
+}
+
+static void handleWifiScan() {
+  JsonDocument d;
+  scanNetworksInto(d);
   sendJson(200, d);
 }
 
-static void handleWifiAdd() {
-  JsonDocument body;
-  if (deserializeJson(body, web.arg("plain"))) return sendError(400, "JSON invalide.");
+// Enregistre un réseau et s'y connecte. Renvoie un message d'erreur, vide si tout va bien.
+static String addNetwork(JsonDocument &body) {
   String ssid = String(body["ssid"] | "");
   String pass = String(body["password"] | "");
-  if (!ssid.length() || ssid.length() > 32 || pass.length() > 63) return sendError(400, "Nom ou mot de passe invalide.");
+  if (!ssid.length() || ssid.length() > 32 || pass.length() > 63) return "Nom ou mot de passe invalide.";
   saveNetwork(ssid, pass);
   // On se reconnecte tout de suite sur ce réseau (il est désormais le premier).
   if (WiFi.status() == WL_CONNECTED) WiFi.disconnect();
   strlcpy(wifiTried, ssid.c_str(), sizeof(wifiTried));
   wifiState = 1;
   syncRequested = true;
+  return "";
+}
+
+static void handleWifiAdd() {
+  JsonDocument body;
+  if (deserializeJson(body, web.arg("plain"))) return sendError(400, "JSON invalide.");
+  String err = addNetwork(body);
+  if (err.length()) return sendError(400, err.c_str());
   sendWifiState();
 }
 
@@ -1195,19 +1277,40 @@ static void handleWifiForget() {
 }
 
 // « Plus tard » : l'appli ne repose plus la question.
-static void handleWifiSkip() {
+static void skipWifi() {
   Preferences lprefs;  // accès NVS propre à l'appel : plusieurs tâches passent ici
   lprefs.begin("hc", false);
   lprefs.putBool("asked", true);
   lprefs.end();
+}
+
+static void handleWifiSkip() {
+  skipWifi();
   sendWifiState();
 }
 
 // Fichiers de la webapp et routes avec paramètre.
+//
+// Portail captif : quand un téléphone rejoint le Wi-Fi, il teste internet en demandant une page à
+// Apple, Google ou Microsoft. La barrette répond à la place et l'appli s'ouvre toute seule.
+static DNSServer dns;
+
+static bool ourHost() {
+  String h = web.hostHeader();
+  return !h.length() || h.startsWith("192.168.4.1") || h.startsWith("hairclip.local");
+}
+
 static void handleOther() {
   String uri = web.uri();
-  // Dès que le téléphone parle à la barrette, on quitte l'écran QR pour voir le résultat.
-  directPage = -1;
+  if (!ourHost()) {
+    // Une fois l'appli ouverte, on dit « internet marche » à l'iPhone : il propose « OK » et garde ce Wi-Fi.
+    if (portalDone && uri == "/hotspot-detect.html") {
+      return web.send(200, "text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
+    }
+    web.sendHeader("Location", String(DIRECT_URL) + "/?portail=1");
+    web.sendHeader("Cache-Control", "no-store");
+    return web.send(302, "text/plain", "");
+  }
   if (uri.startsWith("/api/local/asset/") && web.method() == HTTP_GET) {
     return handleAssetGet(uri.substring(strlen("/api/local/asset/")));
   }
@@ -1222,6 +1325,14 @@ static void handleOther() {
   sendError(404, "Introuvable.");
 }
 
+// L'API locale ne répond que sur le Wi-Fi de la barrette, jamais sur le réseau de la maison.
+static WebServer::THandlerFunction apOnly(void (*fn)()) {
+  return [fn]() {
+    if (web.client().localIP() == WiFi.softAPIP()) fn();
+    else sendError(403, "Réservé au Wi-Fi de la barrette.");
+  };
+}
+
 static bool routesReady = false;
 
 static void startDirect() {
@@ -1233,17 +1344,19 @@ static void startDirect() {
 
   if (!routesReady) {
     routesReady = true;
-    web.on("/api/local/status", HTTP_GET, sendLocalStatus);
-    web.on("/api/local/scene", HTTP_PUT, handleScene);
-    web.on("/api/local/asset", HTTP_POST, handleUploadDone, handleUploadChunk);
-    web.on("/api/local/wifi", HTTP_GET, sendWifiState);
-    web.on("/api/local/wifi/scan", HTTP_GET, handleWifiScan);
-    web.on("/api/local/wifi", HTTP_POST, handleWifiAdd);
-    web.on("/api/local/wifi/forget", HTTP_POST, handleWifiForget);
-    web.on("/api/local/wifi/skip", HTTP_POST, handleWifiSkip);
-    web.onNotFound(handleOther);
+    web.on("/api/local/status", HTTP_GET, apOnly(sendLocalStatus));
+    web.on("/api/local/scene", HTTP_PUT, apOnly(handleScene));
+    web.on("/api/local/asset", HTTP_POST, apOnly(handleUploadDone), apOnly(handleUploadChunk));
+    web.on("/api/local/wifi", HTTP_GET, apOnly(sendWifiState));
+    web.on("/api/local/wifi/scan", HTTP_GET, apOnly(handleWifiScan));
+    web.on("/api/local/wifi", HTTP_POST, apOnly(handleWifiAdd));
+    web.on("/api/local/wifi/forget", HTTP_POST, apOnly(handleWifiForget));
+    web.on("/api/local/wifi/skip", HTTP_POST, apOnly(handleWifiSkip));
+    web.onNotFound(apOnly(handleOther));
   }
   web.begin();
+  dns.start(53, "*", WiFi.softAPIP());
+  portalDone = false;
   lastStationSeen = millis();
   apActive = true;
   hcLog("Wi-Fi direct allumé : " + apName());
@@ -1251,6 +1364,7 @@ static void startDirect() {
 
 static void stopDirect() {
   Preferences lprefs;  // accès NVS propre à l'appel : plusieurs tâches passent ici
+  dns.stop();
   web.stop();
   MDNS.end();
   WiFi.softAPdisconnect(true);
@@ -1260,7 +1374,7 @@ static void stopDirect() {
   WiFi.mode(hasNetworks ? WIFI_STA : WIFI_OFF);
   apActive = false;
   hcLog("Wi-Fi direct éteint");
-  directPage = -1;
+  if (directPage == PAGE_WIFI || directPage == PAGE_APP) directPage = PAGE_NONE;
 }
 
 static void localTask(void *) {
@@ -1275,8 +1389,15 @@ static void localTask(void *) {
       if (apActive) stopDirect();
     }
     if (apActive) {
+      dns.processNextRequest();
       web.handleClient();
-      if (WiFi.softAPgetStationNum() > 0) lastStationSeen = millis();
+      if (WiFi.softAPgetStationNum() > 0) {
+        lastStationSeen = millis();
+        // Le téléphone a rejoint le Wi-Fi : on montre l'étape suivante, au cas où l'appli ne s'ouvre pas.
+        if (directPage == PAGE_WIFI) directPage = PAGE_APP;
+      } else {
+        portalDone = false;
+      }
       if (millis() - lastStationSeen > AP_IDLE_MS) stopDirect();
       delay(2);
     } else {
@@ -1442,50 +1563,49 @@ static bool usbRead(uint8_t *buf, size_t n) {
   return true;
 }
 
-static void usbReceiveAsset(size_t size) {
-  size_t max = 12 + MAX_FRAMES * 2 + MAX_FRAMES * FRAME_BYTES;
-  if (size < 12 || size > max) return usbError("asset", "Taille de média invalide.");
-  cleanupBeforeUpload();
-  File out = LittleFS.open("/a/usb.tmp", "w");
-  if (!out) return usbError("asset", "Écriture impossible.");
+// Reçoit `size` octets par blocs confirmés de 16 Ko et les passe à `sink`. Renvoie leur empreinte,
+// vide si le transfert a échoué. `pct` suit l'avancement.
+template <typename Sink>
+static String linkReceive(size_t size, volatile int &pct, Sink sink) {
   mbedtls_sha256_context sha;
   mbedtls_sha256_init(&sha);
   mbedtls_sha256_starts_ret(&sha, 0);
-
   JsonDocument ready;
   ready["op"] = "ready";
   usbReply(ready);
-
-  static uint8_t buf[4096];
   size_t got = 0;
   bool ok = true;
-  downloadPct = 0;
-  while (got < size) {
-    size_t n = min(sizeof(buf), size - got);
-    if (!usbRead(buf, n)) {
-      ok = false;
-      break;
-    }
-    if (out.write(buf, n) != n) ok = false;
-    mbedtls_sha256_update_ret(&sha, buf, n);
+  pct = 0;
+  while (ok && got < size) {
+    size_t n = min(sizeof(linkBuf), size - got);
+    ok = usbRead(linkBuf, n) && sink(linkBuf, n);
+    if (!ok) break;
+    mbedtls_sha256_update_ret(&sha, linkBuf, n);
     got += n;
-    downloadPct = (int)((uint64_t)got * 100 / size);
+    pct = (int)((uint64_t)got * 100 / size);
     if (got % 16384 == 0 || got == size) {
       JsonDocument ack;
       ack["op"] = "ack";
       ack["got"] = got;
       usbReply(ack);
     }
-    if (!ok) break;
   }
+  pct = -1;
+  String hash = shaHex(sha);
+  return ok ? hash : String();
+}
+
+static void usbReceiveAsset(size_t size) {
+  size_t max = 12 + MAX_FRAMES * 2 + MAX_FRAMES * FRAME_BYTES;
+  if (size < 12 || size > max) return usbError("asset", "Taille de média invalide.");
+  cleanupBeforeUpload();
+  File out = LittleFS.open("/a/usb.tmp", "w");
+  if (!out) return usbError("asset", "Écriture impossible.");
+  String hash = linkReceive(size, downloadPct, [&](const uint8_t *p, size_t n) { return out.write(p, n) == n; });
   out.close();
-  downloadPct = -1;
-  uint8_t digest[32];
-  mbedtls_sha256_finish_ret(&sha, digest);
-  mbedtls_sha256_free(&sha);
-  if (!ok) {
+  if (!hash.length()) {
     LittleFS.remove("/a/usb.tmp");
-    return usbError("asset", "Transfert USB interrompu ou mémoire pleine.");
+    return usbError("asset", "Transfert interrompu ou mémoire pleine.");
   }
 
   File a = LittleFS.open("/a/usb.tmp", "r");
@@ -1501,9 +1621,6 @@ static void usbReceiveAsset(size_t size) {
     LittleFS.remove("/a/usb.tmp");
     return usbError("asset", "Format de média invalide.");
   }
-  char hex[65];
-  for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
-  String hash = hex;
   if (LittleFS.exists(assetPath(hash))) LittleFS.remove("/a/usb.tmp");
   else LittleFS.rename("/a/usb.tmp", assetPath(hash));
   noteRecentUpload(hash);
@@ -1515,6 +1632,20 @@ static void usbReceiveAsset(size_t size) {
   d["frames"] = n;
   d["bytes"] = size;
   usbReply(d);
+}
+
+// Nouveau firmware envoyé par le site à travers le câble ou le Bluetooth.
+static void usbReceiveFirmware(size_t size, const String &want) {
+  String err = size && want.length() == 64 ? otaStart(size) : String("Mise à jour invalide.");
+  if (err.length()) return usbError("ota", err);
+  String hash = linkReceive(size, otaPct, [](const uint8_t *p, size_t n) { return Update.write((uint8_t *)p, n) == n; });
+  err = otaFinish(hash == want);
+  if (err.length()) return usbError("ota", err);
+  JsonDocument d;
+  d["op"] = "ota";
+  d["ok"] = true;
+  usbReply(d);
+  otaRestart();
 }
 
 static void usbHandle(const String &line) {
@@ -1562,17 +1693,36 @@ static void usbHandle(const String &line) {
     d["ok"] = true;
     d["size"] = a.size();
     usbReply(d);
-    static uint8_t buf[4096];
-    for (size_t n; (n = a.read(buf, sizeof(buf))) > 0;) {
-      if (!usbWriteAll(buf, n)) break;
+    for (size_t n; (n = a.read(linkBuf, sizeof(linkBuf))) > 0;) {
+      if (!usbWriteAll(linkBuf, n)) break;
     }
     a.close();
     return;
   }
   if (op == "asset") return usbReceiveAsset(cmd["size"] | 0);
+  if (op == "ota") return usbReceiveFirmware(cmd["size"] | 0, String(cmd["sha256"] | ""));
+  if (op.startsWith("wifi")) {  // mêmes réglages que par le Wi-Fi direct
+    JsonDocument d;
+    if (op == "wifi-scan") {
+      scanNetworksInto(d);
+    } else {
+      if (op == "wifi-add") {
+        String err = addNetwork(cmd);
+        if (err.length()) return usbError(op.c_str(), err);
+      } else if (op == "wifi-forget") {
+        forgetNetwork(String(cmd["ssid"] | ""));
+      } else if (op == "wifi-skip") {
+        skipWifi();
+      }
+      addWifiState(d);
+    }
+    d["op"] = op;
+    d["ok"] = true;
+    return usbReply(d);
+  }
   if (op == "scene") {
     size_t size = cmd["size"] | 0;
-    if (size == 0 || size > 16384) return usbError("scene", "Taille de scène invalide.");
+    if (size == 0 || size > 131072) return usbError("scene", "Taille de scène invalide.");
     JsonDocument ready;
     ready["op"] = "ready";
     usbReply(ready);
@@ -1640,15 +1790,15 @@ struct Button {
 Button btnBoot(PIN_BTN_BOOT);
 Button btnKey(PIN_BTN_KEY);
 
-// Renvoie 1 pour un appui court, 2 pour un appui long (3 s), 0 sinon.
-static int readButton(Button &b) {
+// Renvoie 1 pour un appui court, 2 pour un appui long, 0 sinon.
+static int readButton(Button &b, uint32_t holdMs) {
   bool pressed = digitalRead(b.pin) == LOW;
   uint32_t now = millis();
   if (pressed && !b.down) {
     b.down = true;
     b.since = now;
     b.longFired = false;
-  } else if (pressed && b.down && !b.longFired && now - b.since > 3000) {
+  } else if (pressed && b.down && !b.longFired && now - b.since > holdMs) {
     b.longFired = true;
     return 2;
   } else if (!pressed && b.down) {
@@ -1685,15 +1835,7 @@ static void deepSleepNow() {
 
 static void powerOff() {
   saveClock();
-  tft.setRotation(settings.flip ? 3 : 1);
-  tft.fillScreen(TFT_BLACK);
-  tft.setTextDatum(MC_DATUM);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setFreeFont(&FreeSansBold12pt7b);
-  tft.drawString("Extinction", SCREEN_W / 2, 70);
-  tft.setTextFont(2);
-  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  tft.drawString("Maintiens IO14 pour rallumer", SCREEN_W / 2, 110);
+  screenMessage("À bientôt", "Pour me rallumer, maintiens", "IO14 pendant 1,5 s.");
   delay(1500);
   // Le bouton encore enfoncé réveillerait la carte tout de suite.
   while (digitalRead(PIN_BTN_KEY) == LOW) delay(10);
@@ -1721,36 +1863,48 @@ static void checkWakeHold() {
 // ---------------------------------------------------------------- menu sur la barrette
 //
 // BOOT ouvre le menu. Dedans : IO14 passe à la ligne suivante, BOOT choisit.
-// Il se ferme seul après 10 s sans appui.
+// Il se ferme seul après 10 s sans appui. Le premier écran ne garde que l'essentiel.
 
-enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_AUTO, M_FLIP, M_BATT, M_DIRECT, M_INFO, M_INTRO, M_GIFT, M_OFF, M_CLOSE, M_COUNT };
-static const char *MENU_LABELS[M_COUNT] = {
-  "Apparence", "Associer un telephone", "Luminosite", "Changement auto", "Retourner l'ecran",
-  "Batterie a l'ecran", "Wi-Fi direct", "Infos", "Presentation", "Mode cadeau", "Eteindre", "Fermer",
+enum MenuItem { M_CONNECT, M_BRIGHT, M_SETTINGS, M_OFF, M_CLOSE, M_AUTO, M_AUTOOFF, M_BATT, M_FLIP, M_INFO, M_INTRO, M_GIFT, M_BACK };
+static const MenuItem MENU_MAIN[] = {M_CONNECT, M_BRIGHT, M_SETTINGS, M_OFF, M_CLOSE};
+static const MenuItem MENU_SETTINGS[] = {M_AUTO, M_AUTOOFF, M_BATT, M_FLIP, M_INFO, M_INTRO, M_GIFT, M_BACK};
+static const char *const MENU_LABELS[] = {  // dans l'ordre de MenuItem
+  "Relier un téléphone", "Luminosité", "Réglages", "Éteindre", "Fermer",
+  "Changer d'apparence", "S'éteindre seule", "Batterie à l'écran", "Retourner l'écran", "Infos", "Présentation", "Mode cadeau", "Retour",
 };
 static const int BRIGHT_STEPS[] = {20, 40, 60, 80, 100};
 static const int AUTO_STEPS[] = {0, 5, 10, 30, 60, 300};
+static const int OFF_STEPS[] = {0, 30, 60, 120, 240};
 static const uint32_t MENU_IDLE_MS = 10000;
 
+static bool menuSettings = false;  // deuxième écran du menu
 static bool menuOpen = false;
 static bool infoOpen = false;
 static int menuIndex = 0;
 static uint32_t menuSeen = 0;
 
 static String autoLabel(int s) {
-  if (s <= 0) return "non";
+  if (s <= 0) return "au bouton";
   if (s < 60) return String(s) + " s";
   return String(s / 60) + " min";
 }
 
-static String menuValue(int item) {
+static String offLabel(int min) {
+  if (min <= 0) return "jamais";
+  if (min < 60) return String(min) + " min";
+  return String(min / 60) + " h";
+}
+
+static int menuCount() { return menuSettings ? sizeof(MENU_SETTINGS) / sizeof(MenuItem) : sizeof(MENU_MAIN) / sizeof(MenuItem); }
+static MenuItem menuItem(int i) { return menuSettings ? MENU_SETTINGS[i] : MENU_MAIN[i]; }
+
+static String menuValue(MenuItem item) {
   switch (item) {
-    case M_SLIDE: return String(currentSlide + 1) + "/" + String(slideCount);
     case M_BRIGHT: return String(settings.brightness) + " %";
     case M_AUTO: return autoLabel(settings.autoSwitch);
+    case M_AUTOOFF: return offLabel(settings.autoOff);
     case M_FLIP: return settings.flip ? "oui" : "non";
     case M_BATT: return settings.batteryShow == 0 ? "jamais" : settings.batteryShow == 1 ? "si faible" : "toujours";
-    case M_DIRECT: return apActive ? "allume" : "";
     default: return "";
   }
 }
@@ -1773,92 +1927,92 @@ static void saveSettings() {
   doc["brightness"] = settings.brightness;
   doc["flip"] = settings.flip;
   doc["autoSwitch"] = settings.autoSwitch;
+  doc["autoOff"] = settings.autoOff;
   static const char *BS[] = {"never", "low", "always"};
   doc["battery"] = BS[settings.batteryShow];
-  f = LittleFS.open("/scene.json", "w");
-  serializeJson(doc, f);
-  f.close();
+  writeScene(doc);
   Preferences lprefs;
   lprefs.begin("hc", false);
   lprefs.putBool("lp", true);
   lprefs.end();
 }
 
-static void drawMenu() {
-  spr.fillSprite(TFT_BLACK);
-  const int rowH = 30;
-  const int top = 14;
-  const int visible = 4;
-  int first = constrain(menuIndex - 1, 0, M_COUNT - visible);
-  for (int r = 0; r < visible; r++) {
-    int item = first + r;
-    int y = top + r * rowH;
-    bool sel = item == menuIndex;
-    if (sel) {
-      spr.fillRoundRect(8, y, SCREEN_W - 16, rowH - 4, 6, 0x2104);
-      spr.fillRect(8, y + 6, 3, rowH - 16, TFT_RED);
-    }
-    spr.setFreeFont(&FreeSansBold9pt7b);
-    spr.setTextDatum(ML_DATUM);
-    spr.setTextColor(item == M_OFF ? (sel ? TFT_RED : 0xB000) : (sel ? TFT_WHITE : TFT_LIGHTGREY));
-    spr.drawString(MENU_LABELS[item], 22, y + rowH / 2 - 2);
-    spr.setTextFont(2);
-    spr.setTextDatum(MR_DATUM);
-    spr.setTextColor(sel ? TFT_WHITE : TFT_DARKGREY);
-    spr.drawString(menuValue(item), SCREEN_W - 20, y + rowH / 2 - 2);
-  }
-  // Position dans la liste.
-  int barH = (SCREEN_H - 50) * visible / M_COUNT;
-  int barY = top + (SCREEN_H - 50 - barH) * first / (M_COUNT - visible);
-  spr.fillRect(SCREEN_W - 4, barY, 2, barH, TFT_DARKGREY);
-  spr.setTextFont(2);
-  spr.setTextDatum(BC_DATUM);
-  spr.setTextColor(TFT_DARKGREY);
-  spr.drawString("IO14 suivant   BOOT choisir", SCREEN_W / 2, SCREEN_H - 6);
+static void showMenu() {
+  MenuRow rows[12];
+  int n = menuCount();
+  for (int i = 0; i < n; i++) rows[i] = {MENU_LABELS[menuItem(i)], menuValue(menuItem(i)), menuItem(i) == M_OFF};
+  drawMenu(rows, n, menuIndex);
 }
 
-static void drawInfo() {
-  spr.fillSprite(TFT_BLACK);
+static void showInfo() {
   int mv = batteryMillivolts();
-  bool usb = onUsbPower();
-  int pct = batteryPercent();
   String lines[5] = {
-    usb ? String("Alimentee en USB") : String("Batterie ") + pct + " %  (" + String(mv / 1000.0f, 2) + " V)",
-    wifiOnline ? String("Wi-Fi ") + WiFi.SSID() : String("Wi-Fi externe : aucun"),
-    apActive ? String("Wi-Fi direct : ") + apName() : String("Wi-Fi direct : eteint"),
-    String("Firmware ") + FW_VERSION,
-    String("Id ") + deviceId,
+    onUsbPower() ? String("Branchée en USB") : "Batterie " + String(batteryPercent()) + " %  (" + String(mv / 1000.0f, 2) + " V)",
+    wifiOnline ? "Wi-Fi : " + WiFi.SSID() : String("Wi-Fi : aucun"),
+    "Wi-Fi direct : " + (apActive ? apName() : String("éteint")),
+    String("Version ") + FW_VERSION,
+    "Barrette " + deviceId,
   };
-  spr.setFreeFont(&FreeSansBold9pt7b);
-  spr.setTextDatum(TL_DATUM);
-  spr.setTextColor(TFT_WHITE);
-  spr.drawString("Infos", 16, 10);
-  spr.setTextFont(2);
-  for (int i = 0; i < 5; i++) {
-    spr.setTextColor(i == 0 ? TFT_WHITE : TFT_LIGHTGREY);
-    spr.drawString(lines[i], 16, 38 + i * 20);
-  }
-  spr.setTextDatum(BC_DATUM);
-  spr.setTextColor(TFT_DARKGREY);
-  spr.drawString("Un bouton pour revenir", SCREEN_W / 2, SCREEN_H - 6);
+  drawInfo(lines, 5);
 }
 
-// Renvoie true si l'apparence a changé (l'affichage repart de zéro).
-static bool menuSelect() {
-  switch (menuIndex) {
-    case M_SLIDE:
-      if (slideCount > 1) {
-        currentSlide = (currentSlide + 1) % slideCount;
-        return true;
-      }
+static bool introOpen = false;
+static int introStep = 0;
+static uint32_t introAt = 0;
+static uint32_t pageSince = 0;  // écran QR ouvert depuis
+
+static void introStart() {
+  introOpen = true;
+  introStep = 0;
+  introAt = millis();
+}
+
+// Relier un téléphone, le plus simplement possible : si la barrette a internet, le QR du site
+// (marche ensuite de partout) ; sinon son propre Wi-Fi.
+static void openConnect(bool direct = false) {
+  pageSince = millis();
+  if (wifiOnline && !direct) {
+    directPage = PAGE_PAIR;
+    return;
+  }
+  apRequested = true;
+  syncRequested = true;
+  directPage = PAGE_WIFI;
+}
+
+static void introFinish() {
+  introOpen = false;
+  openConnect();
+}
+
+static void menuGo(bool toSettings) {
+  menuSettings = toSettings;
+  menuIndex = 0;
+}
+
+static void menuSelect() {
+  switch (menuItem(menuIndex)) {
+    case M_CONNECT:
+      menuOpen = false;
+      openConnect();
       break;
     case M_BRIGHT:
       settings.brightness = nextStep(BRIGHT_STEPS, 5, settings.brightness);
       setBrightness(settings.brightness);
       saveSettings();
       break;
+    case M_SETTINGS:
+      menuGo(true);
+      break;
+    case M_BACK:
+      menuGo(false);
+      break;
     case M_AUTO:
       settings.autoSwitch = nextStep(AUTO_STEPS, 6, settings.autoSwitch);
+      saveSettings();
+      break;
+    case M_AUTOOFF:
+      settings.autoOff = nextStep(OFF_STEPS, 5, settings.autoOff);
       saveSettings();
       break;
     case M_BATT:
@@ -1869,16 +2023,6 @@ static bool menuSelect() {
       settings.flip = !settings.flip;
       tft.setRotation(settings.flip ? 3 : 1);
       saveSettings();
-      break;
-    case M_PAIR:
-      menuOpen = false;
-      directPage = 2;
-      break;
-    case M_DIRECT:
-      menuOpen = false;
-      apRequested = true;
-      directPage = 0;
-      syncRequested = true;
       break;
     case M_INFO:
       infoOpen = true;
@@ -1894,7 +2038,7 @@ static bool menuSelect() {
       gp.putBool("gift", true);
       gp.end();
       hcLog("Mode cadeau : présentation au prochain allumage");
-      screenMessage("Prete a offrir", "Presentation au prochain", "allumage (IO14 1,5 s).");
+      screenMessage("Prête à offrir", "Je me présenterai au prochain", "allumage (IO14 maintenu 1,5 s).");
       delay(3500);
       powerOff();
       break;
@@ -1906,7 +2050,6 @@ static bool menuSelect() {
       menuOpen = false;
       break;
   }
-  return false;
 }
 
 // ---------------------------------------------------------------- démarrage
@@ -1957,17 +2100,18 @@ void setup() {
   prefs.end();
 
   if (!LittleFS.begin(true)) {
-    screenMessage("Erreur memoire", "LittleFS ne demarre pas.");
+    screenError("Erreur memoire", "LittleFS ne demarre pas.");
     delay(5000);
   }
   if (!LittleFS.exists("/a")) LittleFS.mkdir("/a");
+  LittleFS.remove("/scene.tmp");
   // Fichiers de la version 0.1 (un seul média).
   LittleFS.remove("/asset.bin");
   LittleFS.remove("/asset.tmp");
 
   spr.setColorDepth(16);
   if (!spr.createSprite(SCREEN_W, SCREEN_H)) {
-    screenMessage("Erreur memoire", "PSRAM indisponible.");
+    screenError("Erreur memoire", "PSRAM indisponible.");
     while (true) delay(1000);
   }
 
@@ -2000,505 +2144,16 @@ void setup() {
   xTaskCreatePinnedToCore(usbTask, "usb", 8192, nullptr, 1, nullptr, 0);
   bleBegin();
   xTaskCreatePinnedToCore(bleTask, "ble", 8192, nullptr, 1, nullptr, 0);
-}
 
-
-// ---------------------------------------------------------------- présentation
-//
-// Au premier allumage (le déballage), la barrette se présente : ce qu'elle est, ce qu'elle
-// sait faire, ses boutons, sa batterie. Puis elle enchaîne sur le QR pour la configurer.
-// IO14 : écran suivant · BOOT : passer. Rejouable depuis le menu (« Presentation »).
-
-static bool introOpen = false;
-static int introStep = 0;
-static uint32_t introAt = 0;
-static const int INTRO_STEPS = 7;
-static const uint32_t INTRO_MS[INTRO_STEPS] = {3400, 3600, 5200, 4600, 5600, 4600, 15000};
-
-static bool hasSavedNetworks() {
-  Preferences p;
-  p.begin("hc", true);
-  bool has = p.getInt("ns", 0) > 0;
-  p.end();
-  return has;
-}
-
-static bool introHasNet = false;  // lu une fois au début : pas d'accès mémoire à chaque image
-
-static void introStart() {
-  introHasNet = hasSavedNetworks();
-  introOpen = true;
-  introStep = 0;
-  introAt = millis();
-}
-
-// Fin de la présentation : on enchaîne sur la connexion du téléphone.
-static void introFinish() {
-  introOpen = false;
-  if (hasSavedNetworks()) {
-    directPage = 2;  // QR d'association au site
-  } else {
-    apRequested = true;  // Wi-Fi direct, puis ses deux QR
-    directPage = 0;
-    syncRequested = true;
-  }
-}
-
-static void introNext() {
-  if (++introStep >= INTRO_STEPS) introFinish();
-  else introAt = millis();
-}
-
-static float ease(uint32_t t, uint32_t from, uint32_t len) {
-  if (t <= from) return 0;
-  float e = min(1.0f, (t - from) / (float)len);
-  return 1 - (1 - e) * (1 - e) * (1 - e);
-}
-
-static uint16_t fade(uint16_t c, float a) { return spr.alphaBlend((uint8_t)(constrain(a, 0.0f, 1.0f) * 255), c, TFT_BLACK); }
-
-static void introText(const char *txt, int x, int y, const GFXfont *f, uint16_t c, float a, uint8_t datum = TL_DATUM) {
-  if (a <= 0.01f) return;
-  // Une ligne trop longue pour l'écran passe à la taille de police en dessous.
-  static const GFXfont *const STEPS[] = {&FreeSansBold24pt7b, &FreeSansBold18pt7b, &FreeSansBold12pt7b, &FreeSansBold9pt7b};
-  int room = datum == MC_DATUM ? SCREEN_W - 16 : SCREEN_W - 8 - x;
-  spr.setFreeFont(f);
-  for (int i = 0; i < 3 && spr.textWidth(txt) > room; i++) {
-    if (STEPS[i] == f) {
-      f = STEPS[i + 1];
-      spr.setFreeFont(f);
-    }
-  }
-  spr.setTextDatum(datum);
-  spr.setTextColor(fade(c, a));
-  spr.drawString(txt, x, y);
-}
-
-static void introKey(int x, int y, const char *label, bool pressed, uint16_t acc) {
-  spr.fillRoundRect(x, y + (pressed ? 3 : 0), 64, 28, 7, pressed ? acc : spr.color565(40, 40, 40));
-  if (!pressed) spr.fillRoundRect(x, y + 25, 64, 6, 3, spr.color565(20, 20, 20));
-  spr.setTextFont(2);
-  spr.setTextDatum(MC_DATUM);
-  spr.setTextColor(TFT_WHITE);
-  spr.drawString(label, x + 32, y + 14 + (pressed ? 3 : 0));
-}
-
-static void drawIntro() {
-  const uint16_t ACC = spr.color565(255, 92, 40);
-  const uint16_t MUTED = spr.color565(150, 146, 140);
-  uint32_t t = millis() - introAt;
-  spr.fillSprite(TFT_BLACK);
-
-  switch (introStep) {
-    case 0: {  // le paquet s'ouvre
-      float lid = ease(t, 700, 600);
-      float out = ease(t, 1500, 500);
-      int bx = 112, by = 92 + (int)(out * 90);
-      spr.fillRoundRect(bx, by, 96, 62, 6, spr.color565(150, 40, 20));
-      spr.fillRect(bx + 43, by, 10, 62, TFT_WHITE);
-      int ly = 76 - (int)(lid * 120) + (int)(out * 90);
-      spr.fillRoundRect(bx - 6, ly, 108, 20, 5, ACC);
-      spr.fillRect(bx + 43, ly, 10, 20, TFT_WHITE);
-      if (t > 750 && t < 2600) {  // confettis
-        float k = (t - 750) / 1000.0f;
-        for (int i = 0; i < 18; i++) {
-          float ang = -1.4f + i * 0.165f;
-          float v = 95 + (i * 37) % 60;
-          int x = 160 + (int)(cosf(ang - 1.57f) * v * k * 1.6f);
-          int y = 92 + (int)(sinf(ang - 1.57f) * v * k + 70 * k * k);
-          uint16_t c = i % 3 == 0 ? ACC : i % 3 == 1 ? TFT_WHITE : spr.color565(255, 200, 60);
-          spr.fillRect(x, y, 4, 4, c);
-        }
-      }
-      introText("Surprise.", 160, 70, &FreeSansBold24pt7b, TFT_WHITE, ease(t, 1500, 500), MC_DATUM);
-      break;
-    }
-    case 1: {  // ce que c'est
-      float a = ease(t, 0, 600);
-      int dx = (int)((1 - a) * 40);
-      introText("C'est une barrette,", 22 + dx, 40, &FreeSansBold18pt7b, TFT_WHITE, a);
-      introText("avec un vrai ecran.", 22 + dx, 80, &FreeSansBold18pt7b, ACC, ease(t, 500, 600));
-      spr.fillRect(24, 128, (int)(ease(t, 900, 700) * 120), 4, ACC);
-      break;
-    }
-    case 2: {  // démonstration : un texte qui défile sur des fonds qui changent
-      static const uint16_t BGS[3] = {TFT_BLACK, 0xF8A3, 0x18AE};
-      uint16_t bg = BGS[(t / 1700) % 3];
-      spr.fillSprite(bg);
-      spr.setFreeFont(&FreeSansBold24pt7b);
-      spr.setTextDatum(ML_DATUM);
-      spr.setTextColor(TFT_WHITE);
-      const char *demo = "ask me about my hair clip";
-      int w = spr.textWidth(demo);
-      int x = SCREEN_W - (int)(t * 0.16f) % (w + SCREEN_W);
-      spr.drawString(demo, x, 70);
-      spr.fillRoundRect(14, 120, 240, 26, 13, TFT_BLACK);
-      spr.setTextFont(2);
-      spr.setTextDatum(ML_DATUM);
-      spr.setTextColor(TFT_WHITE);
-      spr.drawString("Texte, photo, GIF ou video.", 28, 133);
-      break;
-    }
-    case 3: {  // tout se change depuis le téléphone
-      float a = ease(t, 0, 500);
-      spr.drawRoundRect(30, 30, 46, 86, 8, fade(TFT_WHITE, a));
-      spr.fillRoundRect(36, 38, 34, 66, 4, fade(spr.color565(50, 50, 50), a));
-      spr.fillRect(46, 108, 14, 3, fade(TFT_WHITE, a));
-      for (int i = 0; i < 4; i++) {  // ce qui part du téléphone vers la barrette
-        int px = 84 + (int)((t / 8 + i * 10) % 36);
-        spr.fillRect(px, 70, 5, 5, fade(ACC, a * (1 - (px - 84) / 36.0f)));
-      }
-      introText("Tout se change", 130, 38, &FreeSansBold12pt7b, TFT_WHITE, a);
-      introText("depuis ton", 130, 64, &FreeSansBold12pt7b, TFT_WHITE, ease(t, 250, 500));
-      introText("telephone.", 130, 90, &FreeSansBold12pt7b, ACC, ease(t, 500, 500));
-      introText("Sans appli, sans compte.", 30, 128, &FreeSans9pt7b, MUTED, ease(t, 1000, 600));
-      break;
-    }
-    case 4: {  // les boutons
-      bool p14 = (t / 900) % 2 == 0;
-      introKey(22, 26, "IO14", p14, ACC);
-      introKey(22, 72, "BOOT", !p14, ACC);
-      introText("Apparence suivante", 100, 32, &FreeSansBold12pt7b, p14 ? TFT_WHITE : MUTED, 1);
-      introText("Ouvrir le menu", 100, 78, &FreeSansBold12pt7b, p14 ? MUTED : TFT_WHITE, 1);
-      introText("IO14 maintenu 3 s : eteindre.", 22, 122, &FreeSans9pt7b, MUTED, ease(t, 600, 600));
-      break;
-    }
-    case 5: {  // la batterie
-      int fill = (int)(((t % 2400) / 2400.0f) * 64);
-      fill = fill * 52 / 64;
-      spr.drawRoundRect(22, 46, 64, 36, 6, TFT_WHITE);
-      spr.fillRect(86, 57, 4, 14, TFT_WHITE);
-      spr.fillRect(28, 52, fill, 24, fill > 40 ? spr.color565(80, 200, 110) : ACC);
-      introText("Recharge en USB-C.", 104, 40, &FreeSansBold12pt7b, TFT_WHITE, ease(t, 0, 500));
-      introText("Eteinte, elle ne", 104, 72, &FreeSans9pt7b, MUTED, ease(t, 400, 500));
-      introText("consomme rien.", 104, 92, &FreeSans9pt7b, MUTED, ease(t, 400, 500));
-      introText("Rallumer : IO14 maintenu 1,5 s.", 26, 126, &FreeSans9pt7b, TFT_WHITE, ease(t, 900, 500));
-      break;
-    }
-    case 6: {  // on commence
-      introText("On commence ?", 160, 58, &FreeSansBold24pt7b, TFT_WHITE, ease(t, 0, 500), MC_DATUM);
-      float pulse = 0.55f + 0.45f * sinf(t / 260.0f);
-      introKey(40, 100, "BOOT", false, ACC);
-      spr.drawRoundRect(37, 97, 70, 37, 9, fade(ACC, pulse));
-      introText("Appuie pour relier", 118, 100, &FreeSans9pt7b, TFT_WHITE, ease(t, 300, 500));
-      introText(introHasNet ? "ton telephone." : "ton telephone (Wi-Fi).", 118, 120, &FreeSans9pt7b, MUTED, ease(t, 300, 500));
-      break;
-    }
-  }
-
-  // Bas de l'écran : où on en est, et quoi faire.
-  for (int i = 0; i < INTRO_STEPS; i++) {
-    int x = SCREEN_W - 14 - (INTRO_STEPS - i) * 12;
-    if (i == introStep) spr.fillRoundRect(x - 4, 158, 14, 5, 2, ACC);
-    else spr.fillRoundRect(x, 158, 5, 5, 2, i < introStep ? MUTED : spr.color565(60, 60, 60));
-  }
-  if (introStep < INTRO_STEPS - 1) {
-    spr.setTextFont(1);
-    spr.setTextDatum(BL_DATUM);
-    spr.setTextColor(spr.color565(110, 106, 100));
-    spr.drawString("IO14 suite  BOOT passer", 12, 166);
-  }
+  // Tout a démarré : une mise à jour fraîchement installée est gardée.
+  esp_ota_mark_app_valid_cancel_rollback();
 }
 
 // ---------------------------------------------------------------- affichage
 
-static const GFXfont *fontFor(int size) {
-  if (size <= 1) return &FreeSansBold12pt7b;
-  if (size == 2) return &FreeSansBold18pt7b;
-  return &FreeSansBold24pt7b;
-}
-
-
-static uint16_t hue565(int h);
-
-// ---------------------------------------------------------------- cadres
-//
-// Dessinés par-dessus le fond, sous le texte. Les mêmes que l'aperçu du site (app.js).
-
-static void heartPx(int x, int y, int s, uint16_t c) {
-  static const char *H[] = {"0110110", "1111111", "1111111", "0111110", "0011100", "0001000"};
-  for (int r = 0; r < 6; r++)
-    for (int k = 0; k < 7; k++)
-      if (H[r][k] == '1') spr.fillRect(x + k * s, y + r * s, s, s, c);
-}
-
-// Points répartis sur le tour de l'écran (pour la guirlande et l'arc-en-ciel).
-static void perimeterPoint(float d, int inset, int &x, int &y) {
-  int w = SCREEN_W - 2 * inset, h = SCREEN_H - 2 * inset;
-  float total = 2.0f * (w + h);
-  d = fmodf(fmodf(d, total) + total, total);
-  if (d < w) { x = inset + (int)d; y = inset; return; }
-  d -= w;
-  if (d < h) { x = inset + w; y = inset + (int)d; return; }
-  d -= h;
-  if (d < w) { x = inset + w - (int)d; y = inset + h; return; }
-  d -= w;
-  x = inset;
-  y = inset + h - (int)d;
-}
-
-static void drawFrameTheme(int theme, uint32_t now) {
-  const int W = SCREEN_W, H = SCREEN_H;
-  switch (theme) {
-    case 1: {  // néon : un tube lumineux qui change doucement de teinte
-      uint16_t c = hue565(now / 20);
-      spr.drawRoundRect(2, 2, W - 4, H - 4, 14, spr.alphaBlend(90, c, TFT_BLACK));
-      spr.drawRoundRect(4, 4, W - 8, H - 8, 12, spr.alphaBlend(160, c, TFT_BLACK));
-      for (int i = 5; i < 8; i++) spr.drawRoundRect(i, i, W - 2 * i, H - 2 * i, 11, c);
-      spr.drawRoundRect(8, 8, W - 16, H - 16, 10, TFT_WHITE);
-      break;
-    }
-    case 2: {  // Noël : sucre d'orge qui tourne, et du houx dans les coins
-      int shift = (now / 80) % 16;
-      for (int i = -16; i < W + 16; i += 8) {
-        uint16_t c = ((i + shift) / 8) % 2 ? TFT_WHITE : spr.color565(200, 20, 30);
-        spr.fillRect(i + shift % 8, 0, 8, 7, c);
-        spr.fillRect(W - i - shift % 8 - 8, H - 7, 8, 7, c);
-      }
-      for (int j = -16; j < H + 16; j += 8) {
-        uint16_t c = ((j + shift) / 8) % 2 ? spr.color565(200, 20, 30) : TFT_WHITE;
-        spr.fillRect(0, H - j - shift % 8 - 8, 7, 8, c);
-        spr.fillRect(W - 7, j + shift % 8, 7, 8, c);
-      }
-      int cx[] = {14, W - 15, 14, W - 15}, cy[] = {14, 14, H - 15, H - 15};
-      for (int k = 0; k < 4; k++) {
-        spr.fillCircle(cx[k] - 5, cy[k], 5, spr.color565(20, 120, 50));
-        spr.fillCircle(cx[k] + 5, cy[k], 5, spr.color565(20, 120, 50));
-        spr.fillCircle(cx[k], cy[k] - 3, 3, spr.color565(220, 20, 40));
-      }
-      break;
-    }
-    case 3: {  // doré : double filet et losanges aux coins
-      uint16_t gold = spr.color565(212, 167, 74), light = spr.color565(255, 226, 150);
-      for (int i = 3; i < 6; i++) spr.drawRect(i, i, W - 2 * i, H - 2 * i, gold);
-      spr.drawRect(9, 9, W - 18, H - 18, light);
-      int cx[] = {6, W - 7, 6, W - 7}, cy[] = {6, 6, H - 7, H - 7};
-      for (int k = 0; k < 4; k++) {
-        spr.fillTriangle(cx[k] - 7, cy[k], cx[k], cy[k] - 7, cx[k] + 7, cy[k], light);
-        spr.fillTriangle(cx[k] - 7, cy[k], cx[k], cy[k] + 7, cx[k] + 7, cy[k], light);
-        spr.fillCircle(cx[k], cy[k], 2, gold);
-      }
-      // reflet qui glisse le long du cadre
-      int x, y;
-      perimeterPoint(now / 4.0f, 4, x, y);
-      spr.fillCircle(x, y, 3, TFT_WHITE);
-      break;
-    }
-    case 4: {  // guirlande : ampoules qui clignotent à tour de rôle
-      static const uint16_t BULBS[] = {0xF800, 0xFFE0, 0x07E0, 0x041F, 0xF81F};
-      spr.drawRoundRect(6, 6, W - 12, H - 12, 6, spr.color565(40, 70, 40));
-      float total = 2.0f * (W - 12 + H - 12);
-      int n = 30, step = (now / 300) % 3;
-      for (int i = 0; i < n; i++) {
-        int x, y;
-        perimeterPoint(i * total / n, 6, x, y);
-        bool on = i % 3 == step;
-        uint16_t c = BULBS[i % 5];
-        if (on) spr.fillCircle(x, y, 6, spr.alphaBlend(80, c, TFT_BLACK));
-        spr.fillCircle(x, y, 3, on ? c : spr.alphaBlend(90, c, TFT_BLACK));
-      }
-      break;
-    }
-    case 5: {  // pixel art : bordure en blocs façon jeu 8 bits
-      uint16_t a = spr.color565(60, 200, 255), b = spr.color565(30, 80, 200);
-      for (int x = 0; x < W; x += 6) {
-        uint16_t c = (x / 6) % 2 ? a : b;
-        spr.fillRect(x, 0, 6, 6, c);
-        spr.fillRect(x, H - 6, 6, 6, c);
-      }
-      for (int y = 0; y < H; y += 6) {
-        uint16_t c = (y / 6) % 2 ? b : a;
-        spr.fillRect(0, y, 6, 6, c);
-        spr.fillRect(W - 6, y, 6, 6, c);
-      }
-      for (int k = 0; k < 3; k++) {  // marches dans les coins
-        spr.fillRect(6, 6 + k * 6, 6 * (3 - k), 6, a);
-        spr.fillRect(W - 6 - 6 * (3 - k), 6 + k * 6, 6 * (3 - k), 6, a);
-        spr.fillRect(6, H - 12 - k * 6, 6 * (3 - k), 6, a);
-        spr.fillRect(W - 6 - 6 * (3 - k), H - 12 - k * 6, 6 * (3 - k), 6, a);
-      }
-      break;
-    }
-    case 6: {  // cœurs : filet rose, cœurs aux coins qui battent
-      uint16_t pink = spr.color565(255, 110, 150);
-      spr.drawRoundRect(4, 4, W - 8, H - 8, 12, pink);
-      spr.drawRoundRect(5, 5, W - 10, H - 10, 11, pink);
-      int s = (now / 400) % 2 ? 3 : 2;
-      int ox = s * 7, oy = s * 6;
-      heartPx(4, 4, s, pink);
-      heartPx(W - 4 - ox, 4, s, pink);
-      heartPx(4, H - 4 - oy, s, pink);
-      heartPx(W - 4 - ox, H - 4 - oy, s, pink);
-      break;
-    }
-    case 7: {  // pellicule : bandes noires et perforations qui défilent
-      spr.fillRect(0, 0, W, 16, TFT_BLACK);
-      spr.fillRect(0, H - 16, W, 16, TFT_BLACK);
-      int off = (now / 30) % 24;
-      for (int x = -24; x < W + 24; x += 24) {
-        spr.fillRoundRect(x + off, 4, 12, 8, 2, spr.color565(230, 225, 210));
-        spr.fillRoundRect(x + off, H - 12, 12, 8, 2, spr.color565(230, 225, 210));
-      }
-      break;
-    }
-    case 8: {  // arc-en-ciel : une bordure dont les couleurs tournent
-      float total = 2.0f * (W + H);
-      for (int d = 0; d < (int)total; d += 4) {
-        int x, y;
-        perimeterPoint(d, 0, x, y);
-        uint16_t c = hue565((int)(d * 360 / total) + now / 6);
-        int fx = x >= W - 5 ? W - 5 : x, fy = y >= H - 5 ? H - 5 : y;
-        spr.fillRect(fx, fy, 5, 5, c);
-      }
-      break;
-    }
-  }
-}
-
-// ---------------------------------------------------------------- transitions
-//
-// Au changement d'apparence, l'image d'avant est gardée (PSRAM) et mélangée à la nouvelle
-// pendant TRANS_MS. Les octets du sprite sont en RGB565 « gros-boutiste ».
-
-static uint16_t *prevBuf = nullptr;
-static uint32_t transAt = 0;
-static int transKind = 0;
-static const uint32_t TRANS_MS = 520;
-
-static inline uint16_t sw16(uint16_t v) { return (v >> 8) | (v << 8); }
-static inline uint16_t mix565(uint16_t a, uint16_t b, int k) {  // k sur 32 : part de b
-  uint32_t ra = (a >> 11) & 31, ga = (a >> 5) & 63, ba = a & 31;
-  uint32_t rb = (b >> 11) & 31, gb = (b >> 5) & 63, bb = b & 31;
-  return ((ra + ((int)(rb - ra) * k >> 5)) << 11) | ((ga + ((int)(gb - ga) * k >> 5)) << 5) | (ba + ((int)(bb - ba) * k >> 5));
-}
-
-static void transitionBegin(int setting) {
-  if (setting == 0) return;
-  if (!prevBuf) prevBuf = (uint16_t *)ps_malloc(FRAME_BYTES);
-  if (!prevBuf) return;
-  memcpy(prevBuf, spr.getPointer(), FRAME_BYTES);
-  transKind = setting == 9 ? 1 + esp_random() % 8 : setting;
-  transAt = millis();
-}
-
-// Compose l'image d'avant (prevBuf) et la nouvelle (dans le sprite), p allant de 0 à 1.
-static void transitionApply(float p) {
-  const int W = SCREEN_W, H = SCREEN_H;
-  uint16_t *cur = (uint16_t *)spr.getPointer();
-  static uint16_t row[SCREEN_W];
-  float e = p < 0.5f ? 4 * p * p * p : 1 - powf(-2 * p + 2, 3) / 2;  // départ et arrivée en douceur
-  switch (transKind) {
-    case 1: {  // fondu enchaîné
-      int k = (int)(e * 32);
-      for (int i = 0; i < W * H; i++) cur[i] = sw16(mix565(sw16(prevBuf[i]), sw16(cur[i]), k));
-      break;
-    }
-    case 2: {  // glisser : la nouvelle pousse l'ancienne vers la gauche
-      int off = (int)(e * W);
-      for (int y = 0; y < H; y++) {
-        uint16_t *r = cur + y * W, *o = prevBuf + y * W;
-        memcpy(row, r, W * 2);
-        memcpy(r, o + off, (W - off) * 2);
-        memcpy(r + W - off, row, off * 2);
-      }
-      break;
-    }
-    case 3: {  // rideau : la nouvelle se dévoile de gauche à droite, avec un liseré
-      int off = (int)(e * W);
-      for (int y = 0; y < H; y++) {
-        uint16_t *r = cur + y * W, *o = prevBuf + y * W;
-        memcpy(r + off, o + off, (W - off) * 2);
-        if (off > 0 && off < W) r[off] = r[off - 1] = 0xFFFF;
-      }
-      break;
-    }
-    case 4: {  // stores : dix lames qui pivotent
-      int band = H / 10 + 1, open = (int)(e * band);
-      for (int y = 0; y < H; y++)
-        if (y % band >= open) memcpy(cur + y * W, prevBuf + y * W, W * 2);
-      break;
-    }
-    case 5: {  // damier : les cases arrivent dans le désordre
-      for (int cy = 0; cy < H; cy += 17)
-        for (int cx = 0; cx < W; cx += 20) {
-          uint32_t h = (cx * 7919 + cy * 104729) % 97;
-          if (h / 97.0f < e) continue;
-          for (int y = cy; y < min(cy + 17, H); y++) memcpy(cur + y * W + cx, prevBuf + y * W + cx, min(20, W - cx) * 2);
-        }
-      break;
-    }
-    case 6: {  // cercle qui s'ouvre depuis le centre
-      float rad = e * 185.0f;
-      for (int y = 0; y < H; y++) {
-        float dy = y - H / 2.0f, half = rad * rad - dy * dy;
-        int a = 0, b = 0;
-        if (half > 0) {
-          int hw = (int)sqrtf(half);
-          a = max(0, W / 2 - hw);
-          b = min(W, W / 2 + hw);
-        }
-        uint16_t *r = cur + y * W, *o = prevBuf + y * W;
-        if (b <= a) memcpy(r, o, W * 2);
-        else {
-          memcpy(r, o, a * 2);
-          memcpy(r + b, o + b, (W - b) * 2);
-        }
-      }
-      break;
-    }
-    case 7: {  // glitch : bandes décalées, couleurs qui sautent, puis la nouvelle se fige
-      uint32_t seed = (uint32_t)(p * 12) * 2654435761u;
-      for (int y = 0; y < H; y += 6) {
-        seed = seed * 1103515245 + 12345;
-        bool useOld = (seed >> 16) % 100 > p * 100;
-        int dx = ((int)((seed >> 8) % 41) - 20) * (1 - p) * 2;
-        for (int yy = y; yy < min(y + 6, H); yy++) {
-          uint16_t *r = cur + yy * W, *src = useOld ? prevBuf + yy * W : r;
-          memcpy(row, src, W * 2);
-          for (int x = 0; x < W; x++) {
-            int sx = x - dx;
-            uint16_t v = row[sx < 0 ? 0 : sx >= W ? W - 1 : sx];
-            if ((seed >> 4) % 7 == 0 && p < 0.8f) v = ~v;  // bande en négatif
-            r[x] = v;
-          }
-        }
-      }
-      break;
-    }
-    case 8: {  // flash blanc : l'ancienne blanchit, la nouvelle en sort
-      for (int i = 0; i < W * H; i++) {
-        uint16_t base = p < 0.5f ? sw16(prevBuf[i]) : sw16(cur[i]);
-        int k = (int)((p < 0.5f ? p * 2 : (1 - p) * 2) * 32);
-        cur[i] = sw16(mix565(base, 0xFFFF, k));
-      }
-      break;
-    }
-  }
-}
-
-
-// ---------------------------------------------------------------- jauge de batterie
-//
-// Petite pile en haut à droite : verte, orange sous 40 %, rouge clignotante sous 10 %.
-// Sur USB, un éclair (la tension ne dit plus rien de la charge).
-static void drawBatteryGauge(uint32_t now) {
-  if (settings.batteryShow == 0) return;
-  bool usb = onUsbPower();
-  int pct = batteryPercent();
-  if (settings.batteryShow == 1 && (usb || pct > 20)) return;
-  const int w = 26, h = 13, x = SCREEN_W - w - 8, y = 6;
-  spr.fillRoundRect(x - 3, y - 3, w + 9, h + 6, 4, spr.color565(20, 20, 20));  // pastille : lisible sur tout fond
-  spr.drawRoundRect(x, y, w, h, 3, TFT_WHITE);
-  spr.fillRect(x + w, y + 4, 2, h - 8, TFT_WHITE);
-  if (usb) {
-    uint16_t c = spr.color565(255, 210, 60);
-    spr.fillTriangle(x + 14, y + 1, x + 8, y + 7, x + 13, y + 7, c);
-    spr.fillTriangle(x + 12, y + h - 2, x + 18, y + 5, x + 13, y + 5, c);
-    return;
-  }
-  if (pct <= 10 && (now / 500) % 2) return;  // presque vide : elle clignote
-  uint16_t c = pct <= 10 ? TFT_RED : pct <= 40 ? spr.color565(255, 160, 40) : spr.color565(80, 210, 110);
-  spr.fillRect(x + 2, y + 2, max(2, (w - 4) * pct / 100), h - 4, c);
+// Jauge à l'écran, selon le réglage : jamais, si elle est faible, ou toujours.
+static bool gaugeVisible() {
+  return settings.batteryShow == 2 || (settings.batteryShow == 1 && !onUsbPower() && batteryPercent() <= 20);
 }
 
 // Batterie vide : on prévient, puis on s'éteint avant que la LiPo descende trop bas.
@@ -2513,359 +2168,181 @@ static void checkBatteryEmpty() {
     hcLog("Batterie vide (" + String((int)batteryAvg) + " mV) : extinction dans 10 s");
   }
   if (millis() - lowSince > 10000) {
-    screenMessage("Batterie vide", "Recharge-la en USB-C.", "");
+    screenMessage("Batterie vide", "Recharge-moi en USB-C.");
     delay(2500);
     powerOff();
   }
 }
 
-
-// ---------------------------------------------------------------- le jour J
-//
-// Les 10 dernières secondes d'un décompte s'affichent en grand ; à zéro, une minute de feux
-// d'artifice avec le message de fin en arc-en-ciel. Même chorégraphie que l'aperçu du site.
-static const long CELEBRATE_S = 60;
-
-// Secondes restantes d'un décompte (négatif une fois passé), ou LONG_MAX sans heure.
-static long countdownLeft(const Slide &sl) {
-  if (sl.kind != 2 || !sl.target || !timeValid()) return LONG_MAX;
-  return (long)((long long)sl.target - time(nullptr));
-}
-
-static uint32_t hash32(uint32_t x) {
-  x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16;
-  return x;
-}
-
-// Feux d'artifice : une gerbe toutes les 0,42 s, 36 étincelles qui retombent en s'éteignant.
-static void drawFireworks(uint32_t ms) {
-  const int PERIOD = 420, LIFE = 1600;
-  for (int k = max(0, (int)(ms - LIFE) / PERIOD); k <= (int)(ms / PERIOD); k++) {
-    int age = (int)ms - k * PERIOD;
-    if (age < 0 || age > LIFE) continue;
-    uint32_t h = hash32(k + 1);
-    int cx = 40 + h % (SCREEN_W - 80), cy = 30 + (h >> 8) % 70;
-    int hue = (h >> 16) % 360;
-    float a = age / (float)LIFE;
-    for (int i = 0; i < 36; i++) {
-      float ang = i * 6.2832f / 36 + (h % 7) * 0.1f;
-      float v = 65 + (hash32(h + i) % 40);
-      int x = cx + (int)(cosf(ang) * v * a);
-      int y = cy + (int)(sinf(ang) * v * a + 45 * a * a);
-      uint16_t c = spr.alphaBlend((uint8_t)((1 - a) * 255), hue565(hue + i * 3), TFT_BLACK);
-      spr.fillRect(x, y, a < 0.5f ? 3 : 2, a < 0.5f ? 3 : 2, c);
-    }
+// Ce qui se surveille en arrière-plan, quel que soit l'écran affiché.
+static void housekeeping(bool touched) {
+  static uint32_t lastTouch = 0, checkedAt = 0, clockSavedAt = 0;
+  uint32_t now = millis();
+  // Un appui, un téléphone relié ou le câble : la barrette sert, elle ne s'éteint pas.
+  if (touched || onUsbPower() || bleLink.connected || otaPct >= 0) lastTouch = now;
+  if (now - checkedAt < 5000) return;
+  checkedAt = now;
+  batteryPercent();  // tient la moyenne à jour
+  setBrightness(settings.brightness);
+  checkBatteryEmpty();
+  if (settings.autoOff > 0 && now - lastTouch > (uint32_t)settings.autoOff * 60000) {
+    hcLog("Extinction automatique");
+    powerOff();
+  }
+  if (now - clockSavedAt > 5UL * 60 * 1000) {
+    clockSavedAt = now;
+    saveClock();
   }
 }
 
-// Texte affiché par une apparence : le sien, l'heure, ou le compte à rebours.
-static String slideText(const Slide &sl) {
-  if (sl.kind == 0) return sl.text;
-  if (!timeValid()) return sl.kind == 1 ? String("--:--") : sl.cdLabel + " ...";
-  time_t now = time(nullptr);
-  char buf[48];
-  if (sl.kind == 1) {
-    struct tm lt;
-    localtime_r(&now, &lt);
-    snprintf(buf, sizeof(buf), sl.clockSeconds ? "%02d:%02d:%02d" : "%02d:%02d", lt.tm_hour, lt.tm_min, lt.tm_sec);
-    String out = buf;
-    if (sl.clockDate) out += String("  ") + DAYS_FR[lt.tm_wday] + " " + lt.tm_mday + " " + MONTHS_FR[lt.tm_mon];
-    return out;
-  }
-  long long left = (long long)sl.target - now;
-  if (left <= 0) return sl.cdDone.length() ? sl.cdDone : sl.cdLabel;
-  int d = left / 86400, h = left / 3600 % 24, m = left / 60 % 60, sec = left % 60;
-  if (d > 0 && sl.cdSeconds) snprintf(buf, sizeof(buf), "%dj %02dh %02dm %02ds", d, h, m, sec);
-  else if (d > 0) snprintf(buf, sizeof(buf), "%dj %02dh %02dm", d, h, m);
-  else snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, sec);
-  return sl.cdLabel.length() ? sl.cdLabel + " " + buf : String(buf);
-}
-
-static uint16_t hue565(int h) {
-  h = ((h % 360) + 360) % 360;
-  int x = 255 * (60 - abs(h % 120 - 60)) / 60;
-  int r = h < 60 ? 255 : h < 120 ? x : h < 240 ? 0 : h < 300 ? x : 255;
-  int g = h < 60 ? x : h < 180 ? 255 : h < 240 ? x : 0;
-  int b = h < 120 ? 0 : h < 180 ? x : h < 300 ? 255 : x;
-  return tft.color565(r, g, b);
-}
-
-// Dessine le texte avec son effet. x : bord gauche, y : milieu de la ligne.
-static void drawSlideText(const Slide &sl, const String &txt, int x, int y, bool shadow, uint32_t now, uint32_t since) {
-  String shown = txt;
-  switch (sl.effect) {
-    case 2:  // clignote
-      if ((now / 450) % 2) return;
-      break;
-    case 3:  // rebond
-      y -= (int)(fabsf(sinf(now / 220.0f)) * 14);
-      break;
-    case 5: {  // machine à écrire : les lettres arrivent une à une, puis on recommence
-      int n = (int)((now - since) / 110) % (int)(txt.length() + 20);
-      shown = txt.substring(0, min<int>(n, txt.length()));
-      break;
-    }
-  }
-  spr.setTextDatum(ML_DATUM);
-  if (sl.effect == 1 || sl.effect == 4) {  // arc-en-ciel et vague : lettre par lettre
-    int cx = x;
-    for (int i = 0; i < (int)shown.length(); i++) {
-      String ch = shown.substring(i, i + 1);
-      int cy = y + (sl.effect == 4 ? (int)(sinf(now / 180.0f + i * 0.55f) * 9) : 0);
-      if (shadow) {
-        spr.setTextColor(TFT_BLACK);
-        spr.drawString(ch, cx + 2, cy + 2);
-      }
-      spr.setTextColor(sl.effect == 1 ? hue565(i * 24 + now / 8) : sl.textColor);
-      spr.drawString(ch, cx, cy);
-      cx += spr.textWidth(ch);
-    }
-    return;
-  }
-  if (sl.effect == 6) {  // contour : le texte se lit sur n'importe quel fond
-    uint16_t edge = sl.textColor == TFT_BLACK ? TFT_WHITE : TFT_BLACK;
-    spr.setTextColor(edge);
-    for (int dx = -2; dx <= 2; dx += 2)
-      for (int dy = -2; dy <= 2; dy += 2)
-        if (dx || dy) spr.drawString(shown, x + dx, y + dy);
-  } else if (shadow) {
-    spr.setTextColor(TFT_BLACK);
-    spr.drawString(shown, x + 2, y + 2);
-  }
-  spr.setTextColor(sl.textColor);
-  spr.drawString(shown, x, y);
+static void show(uint32_t wait = 16) {
+  spr.pushSprite(0, 0);
+  delay(wait);
 }
 
 void loop() {
-  static int frame = 0;
-  static uint32_t frameStarted = 0;
-  static uint32_t slideStarted = 0;
-  static float textX = SCREEN_W;
-  static int textW = 0;
-  static uint32_t lastTick = millis();
-  static uint32_t indicatorUntil = 0;
-  static int shownPage = -1;
+  static uint32_t slideStarted = 0, indicatorUntil = 0, drawnAt = 0;
+  static int shownPage = PAGE_NONE;
   static bool slideChanged = true;
+  static bool overlay = true;  // un autre écran vient d'être affiché : à redessiner
 
-  int boot = readButton(btnBoot);
-  int key = readButton(btnKey);
+  int boot = readButton(btnBoot, 1200);
+  int key = readButton(btnKey, 3000);
+  housekeeping(boot || key || reloadScene);
+
+  if (otaPct >= 0) {
+    drawProgress("Mise à jour", "Ne m'éteins pas, une petite minute.", otaPct);
+    overlay = true;
+    return show(100);
+  }
   // IO14 maintenu 3 s : éteint, où qu'on soit.
   if (key == 2) powerOff();
 
   // Un téléphone demande à se connecter en Bluetooth : BOOT accepte, IO14 refuse.
   if (blePrompt == 1) {
-    if (boot == 1) blePrompt = 2;
+    if (boot) blePrompt = 2;
     else if (key == 1) blePrompt = 3;
-    else {
-      spr.fillSprite(TFT_BLACK);
-      spr.setTextDatum(TL_DATUM);
-      spr.setFreeFont(&FreeSansBold12pt7b);
-      spr.setTextColor(TFT_WHITE);
-      spr.drawString("Accepter ce", 18, 22);
-      spr.drawString("telephone ?", 18, 50);
-      spr.setFreeFont(&FreeSans9pt7b);
-      spr.setTextColor(spr.color565(150, 146, 140));
-      spr.drawString("Il veut se connecter en Bluetooth.", 18, 88);
-      spr.setTextColor(TFT_WHITE);
-      spr.drawString("BOOT : accepter   IO14 : refuser", 18, 124);
-      if ((millis() / 500) % 2) spr.fillCircle(SCREEN_W - 22, 30, 6, spr.color565(60, 130, 255));
-      spr.pushSprite(0, 0);
-      delay(16);
-      return;
+    if (blePrompt == 1) {
+      drawBlePrompt(millis());
+      show(30);
     }
+    overlay = true;
+    shownPage = PAGE_NONE;
+    return;
   }
 
   if (introOpen) {
-    if (key == 1) introNext();
-    else if (boot == 1) {
-      // BOOT passe la présentation ; sur le dernier écran, il lance la connexion.
+    bool next = key == 1 || millis() - introAt > INTRO_MS[introStep];
+    if (boot == 1 || (next && introStep == INTRO_STEPS - 1)) {
       introFinish();
-    } else if (millis() - introAt > INTRO_MS[introStep]) introNext();
-    if (introOpen) {
-      drawIntro();
-      spr.pushSprite(0, 0);
-      lastTick = millis();
-      delay(16);
-      return;
+    } else if (next) {
+      introStep++;
+      introAt = millis();
     }
+    overlay = true;
+    if (introOpen) {
+      drawIntro(introStep, millis() - introAt);
+      return show();
+    }
+    return;
   }
 
-  if (directPage >= 0) {
-    // Écrans QR du mode direct : BOOT passe au suivant puis ferme, IO14 ferme.
-    if (directPage == 2) {
-      if (boot == 1 || key == 1) directPage = -1;
-    } else if (boot == 1) directPage = directPage == 0 ? 1 : -1;
-    if (directPage != 2 && key == 1) directPage = -1;
-    if (directPage != 2 && boot == 2) {
-      apStopRequested = true;
-      directPage = -1;
+  if (directPage != PAGE_NONE) {
+    if (key == 1) directPage = PAGE_NONE;
+    else if (boot == 1 && directPage == PAGE_PAIR) openConnect(true);
+    else if (boot == 1) directPage = directPage == PAGE_WIFI ? PAGE_APP : PAGE_WIFI;
+    // Le QR donne accès à la barrette : il ne reste pas affiché dans les cheveux.
+    if (millis() - pageSince > 3 * 60 * 1000) directPage = PAGE_NONE;
+    int page = directPage;
+    if (page != PAGE_NONE) {
+      if (shownPage != page) screenConnect(page);
+      shownPage = page;
+      overlay = true;
+      delay(20);
+      return;
     }
-  } else if (infoOpen) {
-    if (boot == 1 || key == 1) {
+    boot = key = 0;  // l'appui a servi à fermer l'écran
+  }
+  shownPage = PAGE_NONE;
+
+  if (infoOpen) {
+    if (boot || key) {
       infoOpen = false;
       menuSeen = millis();
     }
   } else if (menuOpen) {
     if (boot || key) menuSeen = millis();
-    if (key == 1) menuIndex = (menuIndex + 1) % M_COUNT;
-    if (boot == 1 && menuSelect()) slideChanged = true;
+    if (key == 1) menuIndex = (menuIndex + 1) % menuCount();
+    if (boot == 1) menuSelect();
     if (millis() - menuSeen > MENU_IDLE_MS) menuOpen = false;
   } else {
-    // Hors menu : IO14 change d'apparence, BOOT ouvre le menu.
+    // Hors menu : IO14 change d'apparence, BOOT ouvre le menu ou, maintenu, relie un téléphone.
     if (boot == 1) {
       menuOpen = true;
-      menuIndex = 0;
+      menuGo(false);
       menuSeen = millis();
     }
-    if (boot == 2) apStopRequested = true;
+    if (boot == 2) openConnect();
     if (key == 1 && slideCount > 1) {
       currentSlide = (currentSlide + 1) % slideCount;
       slideChanged = true;
       indicatorUntil = millis() + 1200;
     }
   }
-
-  int page = directPage;
-  if (page >= 0) {
-    if (shownPage != page) screenDirect(page);
-    shownPage = page;
-    delay(20);
-    return;
-  }
-  if (shownPage >= 0) {
-    shownPage = -1;
-    tft.setRotation(settings.flip ? 3 : 1);
-  }
+  if (introOpen || directPage != PAGE_NONE) return;
 
   if (reloadScene) {
     reloadScene = false;
     loadScene();
     slideChanged = true;
   }
+  if (menuOpen || infoOpen) {
+    if (infoOpen) showInfo();
+    else showMenu();
+    overlay = true;
+    return show(20);
+  }
 
   uint32_t now = millis();
   // Pendant le passage à zéro d'un décompte, on reste dessus (pas de changement automatique).
-  long holdLeft = countdownLeft(slides[currentSlide]);
-  bool holdFinale = holdLeft <= 10 && holdLeft > -CELEBRATE_S;
-  if (!holdFinale && settings.autoSwitch > 0 && slideCount > 1 && now - slideStarted >= (uint32_t)settings.autoSwitch * 1000) {
+  if (settings.autoSwitch > 0 && slideCount > 1 && now - slideStarted >= (uint32_t)settings.autoSwitch * 1000 && !inFinale(slides[currentSlide])) {
     currentSlide = (currentSlide + 1) % slideCount;
     slideChanged = true;
   }
 
-  if (menuOpen || infoOpen) {
-    if (infoOpen) drawInfo();
-    else drawMenu();
-    spr.pushSprite(0, 0);
-    lastTick = now;
-    delay(20);
+  const Slide &sl = slides[currentSlide];
+  const uint8_t *frames = framesOf(currentSlide);
+  String txt = slideText(sl);
+  bool gauge = gaugeVisible();
+  bool lively = slideMoves(sl, frames != nullptr) || slideChanged || overlay || transKind || downloadPct >= 0 || now < indicatorUntil + 200;
+  // Image fixe : on ne redessine que si le texte change, et une fois par demi-seconde (jauge).
+  if (!lively && txt == player.shown && now - drawnAt < 500) {
+    delay(25);
     return;
   }
-
-  Slide &sl = slides[currentSlide];
-  static String shownText;
-  String txt = slideText(sl);  // l'heure et le décompte changent d'eux-mêmes
-  if (!slideChanged && txt != shownText) {
-    spr.setFreeFont(fontFor(sl.textSize));
-    textW = spr.textWidth(txt);
-    shownText = txt;
-  }
+  drawnAt = now;
   if (slideChanged) {
-    slideChanged = false;
     // Le sprite contient encore l'image d'avant : c'est le point de départ de la transition.
-    transitionBegin(settings.transition);
-    spr.setFreeFont(fontFor(sl.textSize));
-    textW = spr.textWidth(txt);
-    shownText = txt;
-    textX = SCREEN_W;
-    frame = 0;
-    frameStarted = now;
+    if (!overlay) transitionBegin(settings.transition);
+    playerReset(sl, txt, now);
     slideStarted = now;
+    slideChanged = false;
   }
-
-  float dt = (now - lastTick) / 1000.0f;
-  lastTick = now;
-
-  // Fond : image de l'animation, ou couleur unie.
-  uint8_t *frames = framesOf(currentSlide);
-  if (frames && sl.frameCount > 0) {
-    if (sl.frameCount > 1 && now - frameStarted >= sl.delays[frame]) {
-      frame = (frame + 1) % sl.frameCount;
-      frameStarted = now;
-    }
-    memcpy(spr.getPointer(), frames + (size_t)frame * FRAME_BYTES, FRAME_BYTES);
-  } else {
-    spr.fillSprite(sl.bg);
-  }
-  if (sl.frameTheme) drawFrameTheme(sl.frameTheme, now);
-
-  long left = countdownLeft(sl);
-  bool finale = left <= 10 && left > -CELEBRATE_S;
-  if (finale && left > 0) {
-    // 10, 9, 8… en grand, qui palpitent à chaque seconde
-    uint32_t ms = (uint32_t)(millis() % 1000);
-    spr.setFreeFont(&FreeSansBold24pt7b);
-    spr.setTextDatum(MC_DATUM);
-    String num = String(left);
-    uint16_t c = ms < 120 ? TFT_WHITE : hue565(left * 36);
-    int dy = ms < 150 ? -6 : 0;
-    spr.setTextColor(TFT_BLACK);
-    spr.drawString(num, SCREEN_W / 2 + 3, SCREEN_H / 2 + 3 + dy);
-    spr.setTextColor(c);
-    spr.drawString(num, SCREEN_W / 2, SCREEN_H / 2 + dy);
-    if (ms < 120) spr.drawRect(4, 4, SCREEN_W - 8, SCREEN_H - 8, TFT_WHITE);
-  } else if (finale) {
-    // Zéro : feux d'artifice, et le message de fin en arc-en-ciel qui ondule
-    drawFireworks((uint32_t)(-left) * 1000 + millis() % 1000);
-    static Slide party;
-    party.effect = 4;
-    party.textColor = sl.textColor;
-    String msg = sl.cdDone.length() ? sl.cdDone : sl.cdLabel;
-    spr.setFreeFont(fontFor(msg.length() > 14 ? 1 : 2));
-    int mw = spr.textWidth(msg);
-    party.effect = ((millis() / 3000) % 2) ? 1 : 4;
-    drawSlideText(party, msg, max(6, (SCREEN_W - mw) / 2), SCREEN_H / 2, true, now, slideStarted);
-  } else if (sl.textShow && txt.length()) {
-    int x;
-    if (sl.speed > 0) {
-      textX -= sl.speed * dt;
-      if (textX < -textW) textX = SCREEN_W;
-      x = (int)textX;
-    } else {
-      x = (SCREEN_W - textW) / 2;
-    }
-    spr.setFreeFont(fontFor(sl.textSize));
-    drawSlideText(sl, txt, x, sl.textY, frames != nullptr, now, slideStarted);
-  }
-
-  // « 2/4 » quelques instants après un changement d'apparence.
-  if (now < indicatorUntil) {
-    String label = String(currentSlide + 1) + "/" + String(slideCount);
-    spr.fillRoundRect(SCREEN_W - 52, 6, 46, 22, 6, TFT_BLACK);
-    spr.setTextFont(2);
-    spr.setTextDatum(MC_DATUM);
-    spr.setTextColor(TFT_WHITE);
-    spr.drawString(label, SCREEN_W - 29, 17);
-  }
+  overlay = false;
+  renderSlide(sl, frames, txt, now);
 
   // Barre de progression pendant un téléchargement.
   int pct = downloadPct;
   if (pct >= 0) {
     spr.fillRect(0, SCREEN_H - 4, SCREEN_W, 4, TFT_DARKGREY);
-    spr.fillRect(0, SCREEN_H - 4, SCREEN_W * pct / 100, 4, TFT_RED);
+    spr.fillRect(0, SCREEN_H - 4, SCREEN_W * pct / 100, 4, UI_ACCENT);
   }
 
   // millis() et non « now » : la transition a pu démarrer après le début de cette image.
-  uint32_t tNow = millis();
-  if (transKind && (int32_t)(tNow - transAt) < (int32_t)TRANS_MS) transitionApply(constrain((int32_t)(tNow - transAt), 0, (int32_t)TRANS_MS) / (float)TRANS_MS);
+  int32_t since = (int32_t)(millis() - transAt);
+  if (transKind && since < (int32_t)TRANS_MS) transitionApply(max(since, (int32_t)0) / (float)TRANS_MS);
   else transKind = 0;
-  drawBatteryGauge(now);
-  checkBatteryEmpty();
-  static uint32_t clockSavedAt = 0;
-  if (now - clockSavedAt > 5UL * 60 * 1000) {
-    clockSavedAt = now;
-    saveClock();
-  }
-
-  spr.pushSprite(0, 0);
-  delay(10);
+  if (now < indicatorUntil) drawIndicator(currentSlide, slideCount);
+  if (gauge) drawBatteryGauge(now, batteryPercent(), onUsbPower());
+  show(10);
 }

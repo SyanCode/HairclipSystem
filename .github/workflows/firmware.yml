@@ -3,9 +3,9 @@ name: Firmware
 on:
   push:
     branches: ['**']
-    paths: ['firmware/**', '.github/workflows/firmware.yml']
+    paths: ['firmware/**', 'public/**', 'server/**', 'test/**', '.github/workflows/firmware.yml']
   pull_request:
-    paths: ['firmware/**']
+    paths: ['firmware/**', 'public/**', 'server/**', 'test/**']
   workflow_dispatch:
 
 permissions:
@@ -23,6 +23,10 @@ jobs:
         with:
           path: ~/.platformio
           key: pio-${{ hashFiles('firmware/platformio.ini') }}
+      - name: Tests du rendu, du serveur et de l'appli
+        run: |
+          g++ -std=c++17 -O1 -fsanitize=address,undefined -Ifirmware/test -Ifirmware/src firmware/test/render_test.cpp -o /tmp/rt && /tmp/rt
+          npm test
       - name: Installer PlatformIO
         run: pip install platformio esptool
       - name: Compiler
@@ -40,7 +44,9 @@ jobs:
         run: |
           python -m esptool --chip esp32s3 merge_bin -o hairclip-firmware.bin \
             --flash_mode dio --flash_size 16MB \
-            0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin
+            0x0 bootloader.bin 0x8000 partitions.bin \
+            0xe000 ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
+            0x10000 firmware.bin
       - uses: actions/upload-artifact@v5
         with:
           name: hairclip-firmware
@@ -62,10 +68,32 @@ jobs:
           body: |
             Firmware Hairclip pour LilyGO T-Display-S3 (16 Mo flash, 8 Mo PSRAM).
 
-            **hairclip-firmware.bin** : image complète à flasher à l'adresse `0x0`, par exemple depuis Chrome sur https://esp.huhn.me.
-            **firmware.bin** : l'application seule (adresse `0x10000`), pour qui flashe déjà avec PlatformIO ou esptool.
+            **Mettre à jour** : bouton « Mettre à jour » sur https://hairclip.sxncorp.fr, sans câble à partir de la 0.17.
+            **Installer** (carte neuve, ou version antérieure à la 0.17) : https://hairclip.sxncorp.fr/installer, avec Chrome ou Edge.
+
+            **hairclip-firmware.bin** : image complète (`0x0`). **firmware.bin** : l'application seule (`0x10000`).
 
             Instructions complètes dans le README.
           files: |
             firmware/.pio/build/tdisplay-s3/hairclip-firmware.bin
             firmware/.pio/build/tdisplay-s3/firmware.bin
+      # Le site et les barrettes lisent le firmware sur cette branche (raw.githubusercontent.com),
+      # car un navigateur n'a pas le droit de lire les fichiers d'une release.
+      - name: Déposer le firmware sur la branche « firmware »
+        if: github.ref == 'refs/heads/main'
+        env:
+          V: ${{ steps.ver.outputs.version }}
+        run: |
+          BUILD="$PWD/firmware/.pio/build/tdisplay-s3"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch origin firmware; then git worktree add -B firmware ../fw origin/firmware; else git worktree add --orphan -b firmware ../fw; fi
+          cd ../fw
+          # Une version déjà déposée ne change plus : son empreinte est peut-être en cours d'utilisation.
+          if [ -f "app-$V.bin" ]; then echo "v$V déjà déposée"; exit 0; fi
+          cp "$BUILD/firmware.bin" "app-$V.bin"
+          cp "$BUILD/hairclip-firmware.bin" "full-$V.bin"
+          printf '{"version":"%s","size":%s,"sha256":"%s"}\n' "$V" "$(stat -c %s "app-$V.bin")" "$(sha256sum "app-$V.bin" | cut -d' ' -f1)" > latest.json
+          git add -A
+          git commit -m "Firmware v$V"
+          git push origin firmware

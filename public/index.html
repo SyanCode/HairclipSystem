@@ -24,46 +24,42 @@
     <section id="pair" class="pair" hidden>
       <div class="pair-text">
         <h1>Change l’écran de ta barrette depuis ton téléphone</h1>
-        <p class="lead">Sans appli ni compte. Ce téléphone ne connaît pas encore ta barrette : associe-le une fois, il la retrouvera ensuite partout.</p>
+        <p class="lead">Sans appli ni compte. Relie-la une fois, ce téléphone s’en souviendra.</p>
 
-        <ol class="steps">
-          <li><span>Sur la barrette, appuie sur <kbd>BOOT</kbd> et choisis « Associer un téléphone » : un QR code s’affiche.</span></li>
-          <li><span>Scanne-le avec l’appareil photo. Cette page s’ouvre avec ta barrette, et ce téléphone s’en souvient.</span></li>
-        </ol>
-        <p class="pair-note">Barrette pas encore sur ton Wi-Fi ? Choisis plutôt « Wi-Fi direct » dans son menu et scanne les deux QR.</p>
-
-        <div id="blePair" class="usb-box" hidden>
-          <p><strong>Barrette à côté de toi ?</strong> Relie-la en Bluetooth, sans Wi-Fi ni câble. Elle te demandera d’appuyer sur BOOT.</p>
-          <button type="button" id="blePairBtn" class="primary">Relier en Bluetooth</button>
+        <div id="blePair" class="way" hidden>
+          <button type="button" id="blePairBtn" class="primary">Relier ma barrette</button>
+          <p class="hint">En Bluetooth, à côté de toi. Elle te demandera d’appuyer sur <kbd>BOOT</kbd>.</p>
           <p id="bleErr" class="error" role="alert"></p>
         </div>
-        <p id="bleIos" class="pair-note" hidden>Bluetooth : sur iPhone, Safari ne sait pas le faire. Ouvre cette page dans l’appli gratuite Bluefy.</p>
 
-        <div id="usbPair" class="usb-box" hidden>
-          <p><strong>Branchée à cet appareil ?</strong> Modifie-la par le câble, sans Wi-Fi (ordinateur, ou téléphone Android avec un adaptateur OTG).</p>
-          <button type="button" id="usbPairBtn" class="primary">Brancher en USB</button>
-          <p id="usbErr" class="error" role="alert"></p>
+        <div class="way">
+          <h2 id="qrTitle">Avec l’appareil photo</h2>
+          <p>Maintiens <kbd>BOOT</kbd> sur la barrette : un QR code s’affiche. Scanne-le, et laisse-toi guider.</p>
         </div>
 
-        <form id="pairForm" class="pair-form">
-          <label for="pairCode">Pas d’appareil photo ? Colle ici le lien d’association de la barrette.</label>
-          <div class="row">
-            <input id="pairCode" autocomplete="off" spellcheck="false" placeholder="https://hairclip.sxncorp.fr/#pair=…">
-            <button type="submit">Associer</button>
+        <details class="more">
+          <summary>Autres façons</summary>
+          <div id="usbPair" hidden>
+            <p class="hint">Par câble USB, depuis un ordinateur ou un téléphone Android.</p>
+            <button type="button" id="usbPairBtn">Relier par câble</button>
+            <p id="usbErr" class="error" role="alert"></p>
           </div>
-          <p id="pairErr" class="error" role="alert"></p>
-        </form>
+          <p id="bleIos" class="hint" hidden>En Bluetooth sur iPhone : ouvre cette page dans l’appli gratuite Bluefy, Safari ne sait pas le faire.</p>
+          <form id="pairForm">
+            <label for="pairCode">Coller un lien d’association</label>
+            <div class="row">
+              <input id="pairCode" autocomplete="off" spellcheck="false" placeholder="https://hairclip.sxncorp.fr/#pair=…">
+              <button type="submit">Associer</button>
+            </div>
+            <p id="pairErr" class="error" role="alert"></p>
+          </form>
+          <p class="hint">Carte neuve, encore vide ? <a href="/installer">Installer Hairclip dessus</a>.</p>
+        </details>
       </div>
 
       <div class="pair-visual" aria-hidden="true">
         <div class="clip">
-          <div class="plate">
-            <div class="board">
-              <span class="port"></span>
-              <canvas id="demo" width="320" height="170"></canvas>
-              <span class="keys"><i></i><i></i></span>
-            </div>
-          </div>
+          <div class="plate"><div class="board"><span class="port"></span><canvas id="demo" width="320" height="170"></canvas><span class="keys"><i></i><i></i></span></div></div>
           <div class="bar"></div>
         </div>
       </div>
@@ -71,142 +67,130 @@
 
     <section id="editor" class="editor" hidden>
       <div class="stage">
-        <div class="slides-bar">
-          <div id="slideTabs" class="slide-tabs" role="tablist" aria-label="Apparences"></div>
-          <button type="button" id="openTemplates" class="ghost add-slide">Modèles</button>
-          <button type="button" id="addSlide" class="ghost add-slide" aria-label="Ajouter une apparence">Ajouter</button>
-        </div>
-
         <div class="clip">
-          <div class="plate">
-            <div class="board">
-              <span class="port"></span>
-              <canvas id="preview" width="320" height="170" aria-label="Aperçu de l’écran de la barrette"></canvas>
-              <span class="keys" aria-hidden="true"><i></i><i></i></span>
-            </div>
-          </div>
+          <div class="plate"><div class="board"><span class="port"></span><canvas id="preview" width="320" height="170" role="img" aria-label="Aperçu de l’écran de la barrette"></canvas><span class="keys" aria-hidden="true"><i></i><i></i></span></div></div>
           <div class="bar"></div>
         </div>
-
-        <p class="keys-help"><kbd>IO14</kbd> apparence suivante · <kbd>BOOT</kbd> menu · <kbd>IO14</kbd> maintenu 3 s pour éteindre</p>
+        <div id="slideTabs" class="slides" role="group" aria-label="Apparences"></div>
+        <div id="slideTools" class="slide-tools">
+          <button type="button" id="moveLeft" class="link" aria-label="Déplacer avant">← Avant</button>
+          <button type="button" id="moveRight" class="link" aria-label="Déplacer après">Après →</button>
+          <button type="button" id="duplicate" class="link">Dupliquer</button>
+          <button type="button" id="removeSlide" class="link">Supprimer</button>
+        </div>
       </div>
 
       <div class="controls">
-        <div id="onboarding" class="onboarding" hidden>
-          <h2>Connecter la barrette à un Wi-Fi ?</h2>
-          <p>Facultatif. Avec ta box ou le partage de connexion de ton téléphone, tu pourras aussi la modifier à distance. Sans Wi-Fi, tout marche ici, en direct.</p>
+        <div id="onboarding" class="note" hidden>
+          <h2>La modifier aussi à distance ?</h2>
+          <p>Donne-lui un Wi-Fi (ta box ou le partage de connexion). Facultatif : ici, tout marche déjà.</p>
           <div class="row">
             <button type="button" id="obYes" class="primary">Choisir un Wi-Fi</button>
-            <button type="button" id="obLater" class="ghost">Plus tard</button>
+            <button type="button" id="obLater">Plus tard</button>
+          </div>
+        </div>
+        <div id="updateNote" class="note" hidden>
+          <p id="updateText"></p>
+          <button type="button" id="updateBtn">Mettre à jour</button>
+        </div>
+        <p id="syncNote" class="note" hidden></p>
+
+        <div class="tabs" role="tablist" aria-label="Réglages">
+          <button type="button" role="tab" id="tab-text" aria-controls="panel-text" aria-selected="true">Texte</button>
+          <button type="button" role="tab" id="tab-back" aria-controls="panel-back" aria-selected="false">Fond</button>
+          <button type="button" role="tab" id="tab-clip" aria-controls="panel-clip" aria-selected="false">Barrette</button>
+        </div>
+
+        <div id="panel-text" class="panel" role="tabpanel" aria-labelledby="tab-text">
+          <div class="seg" role="radiogroup" aria-label="Ce qui s’affiche">
+            <label><input type="radio" name="kind" value="text" checked><span>Texte</span></label>
+            <label><input type="radio" name="kind" value="clock"><span>Heure</span></label>
+            <label><input type="radio" name="kind" value="countdown"><span>Décompte</span></label>
+            <label><input type="radio" name="kind" value="none"><span>Rien</span></label>
+          </div>
+
+          <textarea id="textContent" rows="2" maxlength="200" placeholder="Écris ton texte, emojis compris" aria-label="Texte affiché"></textarea>
+          <div id="clockRow" class="two" hidden>
+            <label class="switch"><input type="checkbox" id="clockDate"><span>Date</span></label>
+            <label class="switch"><input type="checkbox" id="clockSeconds"><span>Secondes</span></label>
+          </div>
+          <div id="cdRow" class="stack" hidden>
+            <label class="field">Jusqu’au <input type="datetime-local" id="cdTarget"></label>
+            <label class="field">Avant <input type="text" id="cdLabel" maxlength="40" placeholder="Noël dans"></label>
+            <label class="field">Le jour J <input type="text" id="cdDone" maxlength="60" placeholder="Joyeux Noël !"></label>
+            <div class="two">
+              <label class="switch"><input type="checkbox" id="cdSeconds"><span>Secondes</span></label>
+              <button type="button" id="cdPreview" class="link">Voir le passage à zéro</button>
+            </div>
+          </div>
+
+          <div id="styleRow" class="stack">
+            <div class="group"><span class="cap">Couleur</span><div id="textColors" class="swatches"></div></div>
+            <div class="group"><span class="cap">Taille</span>
+              <div class="seg" role="radiogroup" aria-label="Taille du texte">
+                <label><input type="radio" name="size" value="1"><span>S</span></label>
+                <label><input type="radio" name="size" value="2" checked><span>M</span></label>
+                <label><input type="radio" name="size" value="3"><span>L</span></label>
+                <label><input type="radio" name="size" value="4"><span>XL</span></label>
+              </div>
+            </div>
+            <div class="group"><span class="cap">Défilement</span>
+              <div class="seg" role="radiogroup" aria-label="Défilement">
+                <label><input type="radio" name="speed" value="0"><span>Fixe</span></label>
+                <label><input type="radio" name="speed" value="40"><span>Lent</span></label>
+                <label><input type="radio" name="speed" value="70"><span>Normal</span></label>
+                <label><input type="radio" name="speed" value="130"><span>Rapide</span></label>
+              </div>
+            </div>
+            <div class="group"><span class="cap">Effet</span><div id="effects" class="chips"></div></div>
+            <div class="group"><span class="cap">Position</span>
+              <div class="seg" role="radiogroup" aria-label="Position du texte">
+                <label><input type="radio" name="pos" value="top"><span>Haut</span></label>
+                <label><input type="radio" name="pos" value="center" checked><span>Milieu</span></label>
+                <label><input type="radio" name="pos" value="bottom"><span>Bas</span></label>
+              </div>
+            </div>
           </div>
         </div>
 
-        <p id="syncNote" class="sync-note" hidden></p>
-
-        <fieldset>
-          <legend>Fond</legend>
+        <div id="panel-back" class="panel" role="tabpanel" aria-labelledby="tab-back" hidden>
           <div class="row">
-            <label class="file-btn">
-              <input type="file" id="file" accept="image/*,video/*">
-              <span>Photo, GIF ou vidéo</span>
-            </label>
-            <button type="button" id="clearMedia" class="ghost" hidden>Retirer</button>
+            <label class="file-btn"><input type="file" id="file" accept="image/*,video/*"><span id="fileLabel">Photo, GIF ou vidéo</span></label>
+            <button type="button" id="clearMedia" hidden>Retirer</button>
           </div>
+          <p id="portalNote" class="hint" hidden>Le choix de photo ne s’ouvre pas ? Tape 192.168.4.1 dans Safari ou Chrome, sur ce même Wi-Fi.</p>
           <p id="mediaInfo" class="hint"></p>
-
           <div id="fitRow" class="seg" role="radiogroup" aria-label="Cadrage" hidden>
             <label><input type="radio" name="fit" value="cover" checked><span>Remplir</span></label>
             <label><input type="radio" name="fit" value="contain"><span>Tout voir</span></label>
           </div>
-
-          <div id="videoRow" class="video-row" hidden>
+          <div id="videoRow" class="stack" hidden>
             <label for="vStart">Début <output id="vStartOut">0 s</output></label>
             <input type="range" id="vStart" min="0" max="10" step="0.1" value="0">
             <label for="vLen">Durée <output id="vLenOut">3 s</output></label>
             <input type="range" id="vLen" min="1" max="4" step="0.5" value="3">
           </div>
+          <div class="group"><span class="cap">Couleur</span><div id="backColors" class="swatches"></div></div>
+          <div class="group"><span class="cap">Animation</span><div id="fxs" class="chips"></div></div>
+          <div class="group"><span class="cap">Cadre</span><div id="frames" class="chips"></div></div>
+        </div>
 
-          <label class="inline">Couleur de fond <input type="color" id="bg" value="#000000"></label>
-          <label for="frame">Cadre</label>
-          <select id="frame">
-            <option value="none">Aucun</option>
-            <option value="neon">Néon</option>
-            <option value="xmas">Noël (sucre d’orge)</option>
-            <option value="gold">Doré</option>
-            <option value="lights">Guirlande lumineuse</option>
-            <option value="pixel">Pixel art</option>
-            <option value="hearts">Cœurs</option>
-            <option value="film">Pellicule</option>
-            <option value="rainbow">Arc-en-ciel</option>
-          </select>
-          <p id="budget" class="hint"></p>
-        </fieldset>
-
-        <fieldset>
-          <legend>Texte</legend>
-          <div class="seg" role="radiogroup" aria-label="Ce qui s’affiche">
-            <label><input type="radio" name="kind" value="text" checked><span>Texte</span></label>
-            <label><input type="radio" name="kind" value="clock"><span>Heure</span></label>
-            <label><input type="radio" name="kind" value="countdown"><span>Décompte</span></label>
+        <div id="panel-clip" class="panel" role="tabpanel" aria-labelledby="tab-clip" hidden>
+          <div class="group">
+            <label class="cap" for="brightness">Luminosité <output id="brightnessOut"></output></label>
+            <input type="range" id="brightness" min="5" max="100" step="5" value="80">
           </div>
-          <div id="clockRow" class="kind-box" hidden>
-            <label class="switch"><input type="checkbox" id="clockSeconds"><span>Secondes</span></label>
-            <label class="switch"><input type="checkbox" id="clockDate"><span>Date (lun 21 dec)</span></label>
-            <p class="hint">La barrette se met à l’heure toute seule en Wi-Fi, ou avec ton téléphone à chaque envoi.</p>
-          </div>
-          <div id="cdRow" class="kind-box" hidden>
-            <label for="cdTarget">Jusqu’au</label>
-            <input type="datetime-local" id="cdTarget">
-            <input type="text" id="cdLabel" maxlength="40" placeholder="Avant le décompte, ex. : Noël dans" aria-label="Texte avant le décompte">
-            <input type="text" id="cdDone" maxlength="60" placeholder="Le jour J, ex. : Joyeux Noël !" aria-label="Texte affiché le jour J">
-            <label class="switch"><input type="checkbox" id="cdSeconds"><span>Secondes</span></label>
-            <p class="hint">À 10 secondes de la fin, le décompte passe en grand ; à zéro, une minute de feux d’artifice.</p>
-            <button type="button" id="cdPreview" class="ghost">Voir le passage à zéro</button>
-          </div>
-          <label class="switch"><input type="checkbox" id="textShow" checked><span>Afficher un texte</span></label>
-          <input type="text" id="textContent" maxlength="200" placeholder="Ton texte" aria-label="Texte affiché">
-          <p class="hint">L’écran n’a ni accents ni emojis : é devient e.</p>
-          <div class="grid2">
-            <label class="inline">Couleur <input type="color" id="textColor" value="#ffffff"></label>
-            <div class="seg small" role="radiogroup" aria-label="Taille du texte">
-              <label><input type="radio" name="size" value="1"><span>S</span></label>
-              <label><input type="radio" name="size" value="2" checked><span>M</span></label>
-              <label><input type="radio" name="size" value="3"><span>L</span></label>
-            </div>
-          </div>
-          <label for="effect">Effet</label>
-          <select id="effect">
-            <option value="none">Aucun</option>
-            <option value="rainbow">Arc-en-ciel</option>
-            <option value="wave">Vague</option>
-            <option value="bounce">Rebond</option>
-            <option value="blink">Clignote</option>
-            <option value="typewriter">Machine à écrire</option>
-            <option value="outline">Contour (lisible sur une photo)</option>
-          </select>
-          <label for="speed">Défilement <output id="speedOut"></output></label>
-          <input type="range" id="speed" min="0" max="240" step="10" value="60">
-          <div class="seg" role="radiogroup" aria-label="Position du texte">
-            <label><input type="radio" name="pos" value="top"><span>Haut</span></label>
-            <label><input type="radio" name="pos" value="center" checked><span>Milieu</span></label>
-            <label><input type="radio" name="pos" value="bottom"><span>Bas</span></label>
-          </div>
-          <p class="slide-actions"><button type="button" id="removeSlide" class="link">Supprimer cette apparence</button></p>
-        </fieldset>
-
-        <fieldset>
-          <legend>Barrette</legend>
-          <p class="hint">Ces réglages valent pour toutes les apparences.</p>
-          <label for="brightness">Luminosité <output id="brightnessOut"></output></label>
-          <input type="range" id="brightness" min="5" max="100" step="5" value="80">
-          <label for="batteryShow">Batterie à l’écran</label>
-          <select id="batteryShow">
-            <option value="low">Seulement quand elle est faible</option>
-            <option value="always">Toujours</option>
-            <option value="never">Jamais</option>
-          </select>
-          <label for="transition">Transition entre apparences</label>
-          <div class="row">
+          <label class="field">Changer d’apparence
+            <select id="autoSwitch">
+              <option value="0">Au bouton</option>
+              <option value="5">Toutes les 5 s</option>
+              <option value="10">Toutes les 10 s</option>
+              <option value="30">Toutes les 30 s</option>
+              <option value="60">Toutes les minutes</option>
+              <option value="300">Toutes les 5 min</option>
+            </select>
+          </label>
+          <label class="field">Transition
             <select id="transition">
               <option value="none">Aucune</option>
               <option value="fade">Fondu</option>
@@ -219,64 +203,85 @@
               <option value="flash">Flash blanc</option>
               <option value="random">Au hasard</option>
             </select>
-            <button type="button" id="tryTransition" class="ghost">Voir</button>
-          </div>
-          <label for="autoSwitch">Changer d’apparence</label>
-          <select id="autoSwitch">
-            <option value="0">Au bouton IO14 seulement</option>
-            <option value="5">Toutes les 5 s</option>
-            <option value="10">Toutes les 10 s</option>
-            <option value="30">Toutes les 30 s</option>
-            <option value="60">Toutes les minutes</option>
-            <option value="300">Toutes les 5 minutes</option>
-          </select>
+          </label>
+          <label class="field">S’éteindre seule
+            <select id="autoOff">
+              <option value="0">Jamais</option>
+              <option value="30">Après 30 min</option>
+              <option value="60">Après 1 h</option>
+              <option value="120">Après 2 h</option>
+              <option value="240">Après 4 h</option>
+            </select>
+          </label>
+          <label class="field">Batterie à l’écran
+            <select id="batteryShow">
+              <option value="low">Si elle est faible</option>
+              <option value="always">Toujours</option>
+              <option value="never">Jamais</option>
+            </select>
+          </label>
           <label class="switch"><input type="checkbox" id="flip"><span>Retourner l’écran</span></label>
-          <label class="switch"><input type="checkbox" id="stayOnline" checked><span>Rester connectée</span></label>
-          <p class="hint">Désactivée, la barrette coupe son Wi-Fi après chaque envoi : plus d’autonomie, mais un changement fait à distance n’arrive qu’en ouvrant « Wi-Fi direct » dans son menu.</p>
-        </fieldset>
+          <label class="switch"><input type="checkbox" id="saver"><span>Économiser la batterie<small>Coupe le Wi-Fi après chaque envoi. Pour recevoir un changement fait à distance, il faudra maintenir BOOT.</small></span></label>
 
-        <fieldset id="wifiBox" hidden>
-          <legend>Wi-Fi de la barrette</legend>
-          <p id="wifiState" class="wifi-state" role="status"></p>
-          <ul id="wifiSaved" class="wifi-list"></ul>
-          <button type="button" id="wifiScan">Ajouter ou changer de réseau</button>
-          <div id="wifiForm" class="wifi-form" hidden>
-            <label for="wifiSsid">Réseau</label>
-            <select id="wifiSsid"></select>
-            <input type="text" id="wifiManual" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Ou nom d’un réseau masqué" aria-label="Nom d’un réseau masqué">
-            <label for="wifiPass">Mot de passe</label>
-            <input type="password" id="wifiPass" maxlength="63" autocomplete="off">
-            <button type="button" id="wifiSave" class="primary">Connecter la barrette</button>
+          <div id="wifiBox" class="block" hidden>
+            <h2>Wi-Fi</h2>
+            <p id="wifiState" class="wifi-state" role="status"></p>
+            <ul id="wifiSaved" class="wifi-list"></ul>
+            <button type="button" id="wifiScan">Ajouter un réseau</button>
+            <div id="wifiForm" class="stack" hidden>
+              <select id="wifiSsid" aria-label="Réseau"></select>
+              <input type="text" id="wifiManual" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Ou nom d’un réseau masqué" aria-label="Nom d’un réseau masqué">
+              <input type="password" id="wifiPass" maxlength="63" autocomplete="off" placeholder="Mot de passe" aria-label="Mot de passe">
+              <button type="button" id="wifiSave" class="primary">Connecter la barrette</button>
+            </div>
+            <a class="btn-link" id="remoteLink" href="#" hidden>Utiliser aussi à distance</a>
+            <p id="remoteHint" class="hint" hidden>Ouvre ce lien une fois revenu sur ton Wi-Fi ou ta 4G.</p>
           </div>
-          <p class="hint">Elle retient 3 réseaux et prend celui qui capte le mieux. Pendant la connexion, ton téléphone peut perdre son Wi-Fi quelques secondes.</p>
-          <a class="btn-link" id="remoteLink" href="#">Utiliser aussi à distance</a>
-          <p class="hint">Ouvre ce lien une fois revenu sur ton Wi-Fi ou ta 4G : hairclip.sxncorp.fr sera associé à cette barrette.</p>
-        </fieldset>
 
-        <div class="actions">
-          <button type="button" id="send" class="primary">Envoyer à la barrette</button>
-          <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
-          <p id="sendMsg" class="send-msg" role="status"></p>
+          <div class="block">
+            <h2>Connexion</h2>
+            <p id="fwLine" class="hint"></p>
+            <div class="links">
+              <button type="button" id="bleConnect" class="link" hidden>Relier en Bluetooth</button>
+              <button type="button" id="usbConnect" class="link" hidden>Relier par câble USB</button>
+              <button type="button" id="share" class="link" hidden>Associer un autre appareil</button>
+              <button type="button" id="forget" class="link">Oublier cette barrette</button>
+            </div>
+          </div>
+
+          <div class="block">
+            <h2>Boutons de la barrette</h2>
+            <p class="hint"><kbd>IO14</kbd> apparence suivante, maintenu 3 s : éteindre<br><kbd>BOOT</kbd> menu, maintenu : relier un téléphone</p>
+          </div>
         </div>
 
-        <p id="usbLine" class="forget" hidden><button type="button" id="usbConnect" class="link">Modifier par câble USB</button></p>
-        <p id="bleLine" class="forget" hidden><button type="button" id="bleConnect" class="link">Modifier en Bluetooth</button></p>
-        <p class="forget"><button type="button" id="forget" class="link">Oublier cette barrette sur cet appareil</button></p>
+        <div class="actions">
+          <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
+          <p id="sendMsg" class="send-msg" role="status"></p>
+          <button type="button" id="send" class="primary">Envoyer à la barrette</button>
+        </div>
       </div>
     </section>
-    <dialog id="templates" class="templates">
-      <form method="dialog" class="tpl-head">
-        <h2>Modèles</h2>
-        <button class="ghost" aria-label="Fermer">Fermer</button>
+
+    <dialog id="adder" class="adder" aria-labelledby="adderTitle">
+      <form method="dialog" class="adder-head">
+        <h2 id="adderTitle">Ajouter une apparence</h2>
+        <button class="link">Fermer</button>
       </form>
-      <p class="hint">Un modèle ajoute une apparence toute prête. Tu peux ensuite tout modifier.</p>
+      <div class="starters">
+        <button type="button" data-add="text">Texte</button>
+        <label class="file-btn solid"><input type="file" id="addFile" accept="image/*,video/*"><span>Photo, GIF, vidéo</span></label>
+        <button type="button" data-add="clock">Heure</button>
+        <button type="button" data-add="countdown">Décompte</button>
+      </div>
+      <h3>Ou toute prête</h3>
       <div id="tplGrid" class="tpl-grid"></div>
     </dialog>
 
     <details id="journal" class="journal">
       <summary>Journal <span id="journalCount"></span></summary>
-      <p class="journal-hint">Ce que voit la barrette et ce que fait cette page. En cas de souci, copie-le et envoie-le.</p>
-      <button type="button" id="journalCopy" class="ghost">Copier</button>
+      <p class="hint">Un souci ? Copie ce journal et envoie-le.</p>
+      <button type="button" id="journalCopy">Copier</button>
       <pre id="journalText"></pre>
     </details>
   </main>
@@ -287,6 +292,7 @@
     <a href="/confidentialite">Confidentialité</a>
   </footer>
 
+  <script src="/render.js"></script>
   <script src="/gif.js"></script>
   <script src="/usb.js"></script>
   <script src="/ble.js"></script>
