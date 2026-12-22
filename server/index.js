@@ -84,6 +84,7 @@ function defaultScene() {
     brightness: 80,
     flip: false,
     stayOnline: true,
+    eco: false,
     autoSwitch: 0,
   };
 }
@@ -162,6 +163,7 @@ function sanitizeScene(input, dev) {
     brightness: clampNum(s.brightness, 5, 100, d.brightness),
     flip: Boolean(s.flip),
     stayOnline: s.stayOnline !== false,
+    eco: Boolean(s.eco),
     autoSwitch: clampNum(s.autoSwitch, 0, 3600, d.autoSwitch),
     transition: TRANSITIONS.includes(s.transition) ? s.transition : 'none',
     battery: ['never', 'low', 'always'].includes(s.battery) ? s.battery : 'low',

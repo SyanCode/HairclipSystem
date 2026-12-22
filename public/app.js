@@ -149,7 +149,7 @@ function uploadAsset(bytes, onProgress) {
 const MAX_SLIDES = 8;
 
 // Réglages communs à toutes les apparences.
-const settings = { brightness: 80, flip: false, stayOnline: true, autoSwitch: 0, transition: 'none', battery: 'low' };
+const settings = { brightness: 80, flip: false, stayOnline: true, eco: false, autoSwitch: 0, transition: 'none', battery: 'low' };
 
 function newSlide(text = '') {
   return {
@@ -811,6 +811,7 @@ function fillForm() {
   $('brightness').value = settings.brightness;
   $('flip').checked = settings.flip;
   $('stayOnline').checked = settings.stayOnline;
+  $('eco').checked = settings.eco;
   $('autoSwitch').value = String(settings.autoSwitch);
   if (![...$('autoSwitch').options].some((o) => o.value === String(settings.autoSwitch))) $('autoSwitch').value = '0';
   updateOutputs();
@@ -935,6 +936,7 @@ function bindForm() {
   on('brightness', 'input', (e) => { settings.brightness = Number(e.target.value); updateOutputs(); });
   on('flip', 'change', (e) => { settings.flip = e.target.checked; });
   on('stayOnline', 'change', (e) => { settings.stayOnline = e.target.checked; });
+  on('eco', 'change', (e) => { settings.eco = e.target.checked; });
   on('autoSwitch', 'change', (e) => { settings.autoSwitch = Number(e.target.value); });
   on('addSlide', 'click', () => {
     if (slides.length >= MAX_SLIDES) return;
@@ -1475,6 +1477,7 @@ async function loadCurrent() {
     brightness: s.brightness ?? 80,
     flip: Boolean(s.flip),
     stayOnline: s.stayOnline !== false,
+    eco: Boolean(s.eco),
     autoSwitch: s.autoSwitch || 0,
     transition: s.transition || 'none',
     battery: s.battery || 'low',

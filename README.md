@@ -147,6 +147,12 @@ heure, badge prénom), avec des fonds animés dessinés par le site.
 Pour offrir une barrette déjà configurée, choisis « Mode cadeau » dans le menu : elle s'éteint, et la
 présentation se relance au prochain allumage.
 
+**Mode éco** (menu de la barrette ou site, désactivé par défaut) : la puce passe de 240 à 80 MHz hors
+transitions et envois, les animations à 25 images par seconde, et une image fixe n'est presque plus
+redessinée. Le Bluetooth se coupe après 3 minutes sans téléphone (« Bluetooth » dans le menu le rallume)
+et le Wi-Fi externe ne se rallume que toutes les 10 minutes pour prendre les changements du site.
+La luminosité n'est pas touchée : la baisser à 40 % aide aussi beaucoup.
+
 Le menu donne accès à l'apparence, l'association d'un téléphone (QR code), la luminosité, le changement automatique, le retournement de
 l'écran, le Wi-Fi direct (QR codes), les infos (batterie, réseau, version), la présentation et l'extinction. Il se
 ferme seul après 10 s. Les réglages changés ici sont renvoyés au site.
@@ -278,6 +284,7 @@ l'ordre d'octets des sprites TFT_eSPI : chaque image est copiée telle quelle da
   "brightness": 80,
   "flip": false,
   "stayOnline": true,
+  "eco": false,
   "autoSwitch": 0
 }
 ```
@@ -288,6 +295,7 @@ l'ordre d'octets des sprites TFT_eSPI : chaque image est copiée telle quelle da
 | `text.size` | 1 à 3 |
 | `text.speed` | pixels par seconde ; 0 pour un texte fixe et centré |
 | `text.position` | `top`, `center` ou `bottom` |
+| `eco` | `true` pour le mode éco |
 | `autoSwitch` | secondes entre deux apparences ; 0 pour le bouton seul |
 
 </details>
