@@ -84,11 +84,15 @@ ordinateur, **sans application à installer**, sans compte, et même sans intern
 
 1. Télécharge **`hairclip-firmware.bin`** dans la [dernière release](https://github.com/SyanCode/HairclipSystem/releases/latest).
 2. Branche la carte en USB-C, ouvre **[esp.huhn.me](https://esp.huhn.me)**, clique **Connect** et choisis son port.
-3. Ajoute le fichier à l'adresse **`0x0`**, clique **Program**, puis débranche et rebranche.
+3. Ajoute le fichier à l'adresse **`0x0`**, clique **Program**, puis appuie sur `RST`.
 
 > [!TIP]
 > Si la carte n'apparaît pas : maintiens `BOOT`, appuie sur `RST`, relâche `BOOT`, puis recommence.
-> Une mise à jour du firmware conserve les apparences, les réseaux Wi-Fi et l'appairage.
+
+**Mettre à jour** : sur la barrette, `BOOT` → « Mise a jour ». Elle lit la dernière version sur GitHub
+par le Wi-Fi enregistré, et garde tout. Avant la 0.18, un dernier passage par câble est nécessaire :
+flashe ensemble `maj-0x8000.bin` à `0x8000` et `maj-0xe000.bin` à `0xe000`. N'utilise pas
+`hairclip-firmware.bin` pour une mise à jour : il efface le Wi-Fi et l'appairage.
 
 **2. Associer son téléphone** : une fois la barrette sur ton Wi-Fi, appuie sur `BOOT`, choisis
 « Associer un téléphone » et scanne le QR avec l'appareil photo. Le site s'ouvre sur ta barrette et le

@@ -38,15 +38,22 @@ jobs:
       - name: Image complète à flasher en une fois
         working-directory: firmware/.pio/build/tdisplay-s3
         run: |
+          BOOT_APP0=~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin
           python -m esptool --chip esp32s3 merge_bin -o hairclip-firmware.bin \
             --flash_mode dio --flash_size 16MB \
-            0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin
+            0x0 bootloader.bin 0x8000 partitions.bin 0xe000 "$BOOT_APP0" 0x10000 firmware.bin
+          # Mise à jour par câble sans toucher à 0x9000 (Wi-Fi, clé d'appairage) : deux fichiers.
+          cp partitions.bin maj-0x8000.bin
+          test "$(stat -c %s "$BOOT_APP0")" = 8192
+          cat "$BOOT_APP0" firmware.bin > maj-0xe000.bin
       - uses: actions/upload-artifact@v5
         with:
           name: hairclip-firmware
           path: |
             firmware/.pio/build/tdisplay-s3/hairclip-firmware.bin
             firmware/.pio/build/tdisplay-s3/firmware.bin
+            firmware/.pio/build/tdisplay-s3/maj-0x8000.bin
+            firmware/.pio/build/tdisplay-s3/maj-0xe000.bin
       - name: Version du firmware
         id: ver
         run: echo "version=$(grep -oP 'FW_VERSION = "\K[0-9.]+' firmware/src/main.cpp)" >> "$GITHUB_OUTPUT"
@@ -62,10 +69,33 @@ jobs:
           body: |
             Firmware Hairclip pour LilyGO T-Display-S3 (16 Mo flash, 8 Mo PSRAM).
 
-            **hairclip-firmware.bin** : image complète à flasher à l'adresse `0x0`, par exemple depuis Chrome sur https://esp.huhn.me.
-            **firmware.bin** : l'application seule (adresse `0x10000`), pour qui flashe déjà avec PlatformIO ou esptool.
+            **Depuis la 0.18** : sur la barrette, `BOOT` → « Mise a jour ». Rien à télécharger.
+
+            **Depuis une version plus ancienne, par câble** : `maj-0x8000.bin` à `0x8000` et `maj-0xe000.bin` à `0xe000`, ensemble. Garde le Wi-Fi, l'appairage et les apparences.
+
+            **Carte neuve** : `hairclip-firmware.bin` à `0x0`. Efface le Wi-Fi et l'appairage.
 
             Instructions complètes dans le README.
           files: |
             firmware/.pio/build/tdisplay-s3/hairclip-firmware.bin
             firmware/.pio/build/tdisplay-s3/firmware.bin
+            firmware/.pio/build/tdisplay-s3/maj-0x8000.bin
+            firmware/.pio/build/tdisplay-s3/maj-0xe000.bin
+      # Les barrettes lisent la dernière version sur cette branche, en raw.
+      - name: Déposer le firmware sur la branche « firmware »
+        if: github.ref == 'refs/heads/main'
+        env:
+          V: ${{ steps.ver.outputs.version }}
+        run: |
+          BIN="$PWD/firmware/.pio/build/tdisplay-s3/firmware.bin"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch origin firmware; then git worktree add -B firmware ../fw FETCH_HEAD; else git worktree add --orphan -b firmware ../fw; fi
+          cd ../fw
+          # Une version déposée ne change plus : une barrette est peut-être en train de la lire.
+          if [ -f "app-$V.bin" ]; then echo "v$V déjà déposée"; exit 0; fi
+          cp "$BIN" "app-$V.bin"
+          printf '{"version":"%s","size":%s,"sha256":"%s"}\n' "$V" "$(stat -c %s "$BIN")" "$(sha256sum "$BIN" | cut -d' ' -f1)" > latest.json
+          git add -A
+          git commit -m "Firmware v$V"
+          git push origin firmware

@@ -9,6 +9,8 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include <Update.h>
+#include "esp_ota_ops.h"
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
@@ -25,12 +27,18 @@
 #include <climits>
 #include <sys/time.h>
 #include "web_files.h"  // webapp embarquée (générée par tools/embed_web.py)
+#include "roots.h"
 
 #ifndef HC_SERVER
 #define HC_SERVER "https://hairclip.sxncorp.fr"
 #endif
 
-static const char *FW_VERSION = "0.17.0";
+// Où la CI dépose le firmware de la dernière release (branche « firmware » du dépôt).
+#ifndef HC_FIRMWARE
+#define HC_FIRMWARE "https://raw.githubusercontent.com/SyanCode/HairclipSystem/firmware"
+#endif
+
+static const char *FW_VERSION = "0.18.0";
 
 // Broches de la T-Display-S3
 static const int PIN_POWER_ON = 15;  // alimente l'écran quand on est sur batterie
@@ -754,6 +762,135 @@ static void wifiRest() {
   if (!apActive && !apRequested && WiFi.getMode() != WIFI_OFF) WiFi.mode(WIFI_OFF);
 }
 
+// ---------------------------------------------------------------- mise à jour par Wi-Fi
+//
+// netTask lit latest.json sur GitHub, puis télécharge la nouvelle version dans l'emplacement libre.
+// La barrette ne bascule dessus qu'une fois l'empreinte vérifiée, et revient à l'ancienne si la
+// nouvelle ne démarre pas jusqu'au bout de setup().
+
+enum OtaState { OTA_UNKNOWN, OTA_LATEST, OTA_AVAILABLE, OTA_DOWNLOAD, OTA_FAILED, OTA_DONE };
+static volatile int otaState = OTA_UNKNOWN;
+static volatile int otaRequest = 0;  // écran -> net : 1 vérifier, 2 installer
+static volatile int otaPct = 0;
+static char otaVersion[16] = "";     // écrits par netTask avant de changer otaState
+static char otaError[48] = "";
+static size_t otaSize = 0;
+static String otaSha;
+static uint32_t otaCheckedAt = 0;
+static const uint32_t OTA_CHECK_MS = 6UL * 3600 * 1000;
+
+// Empêche Arduino de valider la nouvelle version avant la fin de setup().
+extern "C" bool verifyRollbackLater() { return true; }
+
+// Faux avec l'ancienne table de partitions (avant la 0.18) : il faut un flash par câble.
+static bool otaReady() { return esp_ota_get_next_update_partition(nullptr) != nullptr; }
+
+static void otaFail(const char *msg) {
+  strlcpy(otaError, msg, sizeof(otaError));
+  otaState = OTA_FAILED;
+  hcLog(String("Mise à jour : ") + msg);
+}
+
+static bool versionNewer(const char *a, const char *b) {
+  int x[3] = {0, 0, 0}, y[3] = {0, 0, 0};
+  if (sscanf(a, "%d.%d.%d", &x[0], &x[1], &x[2]) != 3) return false;
+  sscanf(b, "%d.%d.%d", &y[0], &y[1], &y[2]);
+  for (int i = 0; i < 3; i++) {
+    if (x[i] != y[i]) return x[i] > y[i];
+  }
+  return false;
+}
+
+static void otaCheck() {
+  otaCheckedAt = millis();
+  WiFiClientSecure secure;
+  secure.setCACert(ROOT_CA);
+  HTTPClient http;
+  http.setTimeout(15000);
+  int code = http.begin(secure, HC_FIRMWARE "/latest.json") ? http.GET() : -1;
+  String body = code == 200 ? http.getString() : "";
+  http.end();
+  if (code != 200) return otaFail(code == 404 ? "Aucune version publiee" : "GitHub injoignable");
+  JsonDocument d;
+  bool bad = deserializeJson(d, body) != DeserializationError::Ok;
+  String v = d["version"] | "";
+  otaSize = d["size"] | 0;
+  otaSha = d["sha256"] | "";
+  for (char c : v) if (!isdigit(c) && c != '.') bad = true;
+  if (bad || !v.length() || v.length() >= sizeof(otaVersion) || !otaSize || otaSha.length() != 64) return otaFail("Reponse illisible");
+  strlcpy(otaVersion, v.c_str(), sizeof(otaVersion));
+  bool newer = versionNewer(otaVersion, FW_VERSION);
+  otaState = newer ? OTA_AVAILABLE : OTA_LATEST;
+  if (newer) hcLog("Mise à jour disponible : " + v);
+}
+
+static void otaInstall() {
+  if (!onUsbPower() && batteryPercent() < 30) return otaFail("Batterie trop faible (30 % min.)");
+  if (!Update.begin(otaSize, U_FLASH)) return otaFail("Fichier trop gros");
+  otaPct = 0;
+  otaState = OTA_DOWNLOAD;
+  hcLog(String("Mise à jour vers la ") + otaVersion);
+  WiFiClientSecure secure;
+  secure.setCACert(ROOT_CA);
+  HTTPClient http;
+  http.setTimeout(20000);
+  size_t got = 0;
+  bool written = true;
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  mbedtls_sha256_starts_ret(&sha, 0);
+  int code = http.begin(secure, String(HC_FIRMWARE) + "/app-" + otaVersion + ".bin") ? http.GET() : -1;
+  if (code == 200 && http.getSize() == (int)otaSize) {
+    static uint8_t buf[4096];
+    WiFiClient *stream = http.getStreamPtr();
+    uint32_t last = millis();
+    while (got < otaSize && millis() - last < 20000) {
+      size_t avail = stream->available();
+      if (!avail) {
+        delay(2);
+        continue;
+      }
+      int n = stream->readBytes(buf, min(min(avail, sizeof(buf)), otaSize - got));
+      if (n <= 0) continue;
+      if (Update.write(buf, n) != (size_t)n) {
+        written = false;
+        break;
+      }
+      mbedtls_sha256_update_ret(&sha, buf, n);
+      got += n;
+      last = millis();
+      otaPct = (int)((uint64_t)got * 100 / otaSize);
+    }
+  }
+  http.end();
+  uint8_t digest[32];
+  mbedtls_sha256_finish_ret(&sha, digest);
+  mbedtls_sha256_free(&sha);
+  char hex[65];
+  for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+  if (!written || got != otaSize || !otaSha.equalsIgnoreCase(hex)) {
+    Update.abort();
+    return otaFail(!written ? "Ecriture impossible" : got != otaSize ? "Telechargement coupe" : "Fichier abime");
+  }
+  if (!Update.end()) return otaFail("Fichier refuse");
+  otaState = OTA_DONE;
+  hcLog("Mise à jour installée, redémarrage");
+  saveClock();
+  delay(1500);
+  ESP.restart();
+}
+
+// Appelée par netTask une fois en ligne : demande faite sur l'écran, ou vérification toutes les 6 h.
+static void otaTick(WiFiClientSecure &client) {
+  int req = otaRequest;
+  bool due = !otaCheckedAt || millis() - otaCheckedAt > OTA_CHECK_MS;
+  if (!otaReady() || (!req && !due)) return;
+  client.stop();  // une seule connexion chiffrée à la fois : elles prennent beaucoup de mémoire
+  if (req == 2 && otaState == OTA_AVAILABLE) otaInstall();
+  else otaCheck();
+  otaRequest = 0;
+}
+
 static void netTask(void *) {
   WiFiClientSecure client;
   // Le certificat n'est pas vérifié : le jeton ne protège que l'affichage de la barrette.
@@ -776,6 +913,10 @@ static void netTask(void *) {
       }
       syncRequested = false;
       if (!connectWifi()) {
+        if (otaRequest) {
+          otaFail(wifiState == 0 ? "Aucun Wi-Fi enregistre" : "Wi-Fi introuvable");
+          otaRequest = 0;
+        }
         // Pas de réseau connu à portée : on réessaie dans 30 s (ou sur appui). En mode éco,
         // dans 10 min et radio éteinte : chercher un réseau est ce qui coûte le plus.
         for (uint32_t t0 = millis(); !syncRequested && millis() - t0 < (ecoMode ? ECO_SYNC_MS : 30000UL);) {
@@ -792,6 +933,7 @@ static void netTask(void *) {
       configTzTime(tz ? tz : "CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.google.com");
     }
     wifiOnline = true;
+    otaTick(client);
 
     HTTPClient http;
     String body;
@@ -1781,10 +1923,10 @@ static void checkWakeHold() {
 // BOOT ouvre le menu. Dedans : IO14 passe à la ligne suivante, BOOT choisit.
 // Il se ferme seul après 10 s sans appui.
 
-enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_ECO, M_AUTO, M_FLIP, M_BATT, M_DIRECT, M_BLE, M_INFO, M_INTRO, M_GIFT, M_OFF, M_CLOSE, M_COUNT };
+enum MenuItem { M_SLIDE, M_PAIR, M_BRIGHT, M_ECO, M_AUTO, M_FLIP, M_BATT, M_DIRECT, M_BLE, M_UPDATE, M_INFO, M_INTRO, M_GIFT, M_OFF, M_CLOSE, M_COUNT };
 static const char *MENU_LABELS[M_COUNT] = {
   "Apparence", "Associer un telephone", "Luminosite", "Mode eco", "Changement auto", "Retourner l'ecran",
-  "Batterie a l'ecran", "Wi-Fi direct", "Bluetooth", "Infos", "Presentation", "Mode cadeau", "Eteindre", "Fermer",
+  "Batterie a l'ecran", "Wi-Fi direct", "Bluetooth", "Mise a jour", "Infos", "Presentation", "Mode cadeau", "Eteindre", "Fermer",
 };
 static const int BRIGHT_STEPS[] = {20, 40, 60, 80, 100};
 static const int AUTO_STEPS[] = {0, 5, 10, 30, 60, 300};
@@ -1792,6 +1934,7 @@ static const uint32_t MENU_IDLE_MS = 10000;
 
 static bool menuOpen = false;
 static bool infoOpen = false;
+static bool updateOpen = false;
 static int menuIndex = 0;
 static uint32_t menuSeen = 0;
 
@@ -1811,6 +1954,7 @@ static String menuValue(int item) {
     case M_FLIP: return settings.flip ? "oui" : "non";
     case M_BATT: return settings.batteryShow == 0 ? "jamais" : settings.batteryShow == 1 ? "si faible" : "toujours";
     case M_DIRECT: return apActive ? "allume" : "";
+    case M_UPDATE: return otaState == OTA_AVAILABLE ? String(otaVersion) + " dispo" : String(FW_VERSION);
     default: return "";
   }
 }
@@ -1904,6 +2048,59 @@ static void drawInfo() {
   spr.drawString("Un bouton pour revenir", SCREEN_W / 2, SCREEN_H - 6);
 }
 
+// Écran « Mise à jour » : cherche, propose, puis montre la progression.
+static void drawUpdate() {
+  spr.fillSprite(TFT_BLACK);
+  String title, line, hint = "IO14 fermer";
+  bool ready = otaReady();
+  if (!ready) {
+    title = "Cable necessaire";
+    line = "Un dernier flash USB, puis tout en Wi-Fi.";
+  } else if (otaState == OTA_DOWNLOAD) {
+    title = "Installation " + String(otaPct) + " %";
+    line = "Ne m'eteins pas, une petite minute.";
+    hint = "";
+  } else if (otaState == OTA_DONE) {
+    title = "C'est installe";
+    line = "Je redemarre.";
+    hint = "";
+  } else if (otaRequest) {
+    title = otaRequest == 2 ? "Preparation..." : "Recherche...";
+    line = "Jusqu'a 30 secondes.";
+  } else if (otaState == OTA_AVAILABLE) {
+    title = String("Version ") + otaVersion;
+    line = String("Installee : ") + FW_VERSION;
+    hint = "BOOT installer   IO14 fermer";
+  } else if (otaState == OTA_FAILED) {
+    title = "Ca n'a pas marche";
+    line = otaError;
+    hint = "BOOT reessayer   IO14 fermer";
+  } else {
+    title = "A jour";
+    line = String("Version ") + FW_VERSION;
+    hint = "BOOT verifier   IO14 fermer";
+  }
+  spr.setTextDatum(TL_DATUM);
+  spr.setFreeFont(&FreeSansBold12pt7b);
+  spr.setTextColor(TFT_WHITE);
+  spr.drawString(title, 16, 34);
+  spr.setTextFont(2);
+  spr.setTextColor(TFT_LIGHTGREY);
+  spr.drawString(line, 16, 72);
+  if (ready && otaState == OTA_DOWNLOAD) {
+    spr.fillRect(16, 108, SCREEN_W - 32, 6, 0x2104);
+    spr.fillRect(16, 108, (SCREEN_W - 32) * otaPct / 100, 6, TFT_RED);
+  }
+  spr.setTextDatum(BC_DATUM);
+  spr.setTextColor(TFT_DARKGREY);
+  spr.drawString(hint, SCREEN_W / 2, SCREEN_H - 6);
+}
+
+static void otaAsk(int what) {
+  otaRequest = what;
+  syncRequested = true;  // réveille le Wi-Fi s'il est au repos (mode éco)
+}
+
 // Renvoie true si l'apparence a changé (l'affichage repart de zéro).
 static bool menuSelect() {
   switch (menuIndex) {
@@ -1951,6 +2148,10 @@ static bool menuSelect() {
       apRequested = true;
       directPage = 0;
       syncRequested = true;
+      break;
+    case M_UPDATE:
+      updateOpen = true;
+      if (otaReady() && !otaRequest && otaState != OTA_AVAILABLE) otaAsk(1);
       break;
     case M_INFO:
       infoOpen = true;
@@ -2073,6 +2274,8 @@ void setup() {
   bleBegin();
   bleReady = true;
   xTaskCreatePinnedToCore(bleTask, "ble", 8192, nullptr, 1, nullptr, 0);
+  // Tout a démarré : une version qu'on vient d'installer est gardée (sinon, retour à l'ancienne).
+  esp_ota_mark_app_valid_cancel_rollback();
 }
 
 
@@ -2729,11 +2932,23 @@ void loop() {
   static int shownPage = -1;
   static bool slideChanged = true;
 
-  cpuSpeed(!ecoMode || transKind || slideChanged || reloadScene || introOpen || menuOpen || downloadPct >= 0 || apActive || bleLink.connected);
+  cpuSpeed(!ecoMode || transKind || slideChanged || reloadScene || introOpen || menuOpen || downloadPct >= 0 || updateOpen || apActive || bleLink.connected);
 
   int boot = readButton(btnBoot);
   int key = readButton(btnKey);
   if (boot || key || introOpen || menuOpen || infoOpen || directPage >= 0 || blePrompt == 1) ecoDrawnAt = 0;
+  // Installation en cours : l'écran reste dessus et les boutons sont ignorés.
+  if (otaState == OTA_DOWNLOAD || otaState == OTA_DONE) {
+    updateOpen = true;
+    ecoDrawnAt = 0;
+    menuSeen = lastTick = millis();
+    if (shownPage >= 0) tft.setRotation(settings.flip ? 3 : 1);
+    shownPage = -1;
+    drawUpdate();
+    spr.pushSprite(0, 0);
+    delay(50);
+    return;
+  }
   // IO14 maintenu 3 s : éteint, où qu'on soit.
   if (key == 2) powerOff();
 
@@ -2785,6 +3000,10 @@ void loop() {
       apStopRequested = true;
       directPage = -1;
     }
+  } else if (updateOpen) {
+    menuSeen = millis();
+    if (key == 1) updateOpen = false;
+    else if (boot == 1 && otaReady() && !otaRequest) otaAsk(otaState == OTA_AVAILABLE ? 2 : 1);
   } else if (infoOpen) {
     if (boot == 1 || key == 1) {
       infoOpen = false;
@@ -2837,8 +3056,9 @@ void loop() {
     slideChanged = true;
   }
 
-  if (menuOpen || infoOpen) {
-    if (infoOpen) drawInfo();
+  if (menuOpen || infoOpen || updateOpen) {
+    if (updateOpen) drawUpdate();
+    else if (infoOpen) drawInfo();
     else drawMenu();
     spr.pushSprite(0, 0);
     lastTick = now;

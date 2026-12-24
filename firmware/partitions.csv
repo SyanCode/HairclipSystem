@@ -1,7 +1,11 @@
-# Flash de 16 Mo : une seule application (pas de mise à jour OTA) et le reste
+# Flash de 16 Mo : deux emplacements d'application, pour les mises à jour sans fil, et le reste
 # pour LittleFS, qui doit pouvoir contenir deux médias pendant un téléchargement.
+# nvs et spiffs n'ont pas bougé depuis la v0.1 : passer d'une ancienne version à celle-ci
+# garde les apparences, les réseaux Wi-Fi et l'appairage.
 # Name,   Type, SubType, Offset,   Size
 nvs,      data, nvs,     0x9000,   0x5000
-factory,  app,  factory, 0x10000,  0x300000
+otadata,  data, ota,     0xE000,   0x2000
+app0,     app,  ota_0,   0x10000,  0x180000
+app1,     app,  ota_1,   0x190000, 0x180000
 spiffs,   data, spiffs,  0x310000, 0xCE0000
 coredump, data, coredump,0xFF0000, 0x10000
